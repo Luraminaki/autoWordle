@@ -53,17 +53,17 @@ class Wordle:
         self.reset()
         logger.info("Remaining information is: %s bit(s)", round(self.information, 2))
 
-
     def _is_invalid_word(self, word: computing.Tord) -> bool:
-        return len(word) != self.language_launcher.word_length or word not in self.language_launcher.words
-
+        return (
+            len(word) != self.language_launcher.word_length
+            or word not in self.language_launcher.words
+        )
 
     def _is_invalid_pattern(self, pattern: computing.Tord) -> bool:
         allowed = [entry.value for entry in statics.StatusLetter]
         foreign_found = not all(status in allowed for status in set(pattern))
 
         return len(pattern) != self.language_launcher.word_length or foreign_found
-
 
     def reset(self) -> None:
         """Pick a new random target word and reset the candidate pool/solver state."""
@@ -74,8 +74,9 @@ class Wordle:
         self.letter_extractor = computing.LetterExtractor()
         self.best_guesses = []
 
-
-    def submit_guess_and_pattern(self, guess: computing.Tord, pattern: computing.Tord) -> computing.WordsInformation | None:
+    def submit_guess_and_pattern(
+        self, guess: computing.Tord, pattern: computing.Tord
+    ) -> computing.WordsInformation | None:
         """Narrow the candidate pool given a guess and its resulting pattern (solve/assisted modes).
 
         Args:
@@ -119,9 +120,15 @@ class Wordle:
         # excluded - a uniform, ranking-preserving entropy increase (verified:
         # the exact `-(1/n)*log2(1/n)` self-match contribution), not a bug fix
         # that changes anything's relative order.
-        pool_counter = vectorized_compendium.compute_word_counter_by_pattern_cross(self.pool_words, self.pool_words)
+        pool_counter = vectorized_compendium.compute_word_counter_by_pattern_cross(
+            self.pool_words, self.pool_words
+        )
         pool_words_information = entropy.rank_words_by_entropy(
-            self.pool_words, pool_counter, self.language_launcher.threads, nbr_words=len(self.pool_words))
+            self.pool_words,
+            pool_counter,
+            self.language_launcher.threads,
+            nbr_words=len(self.pool_words),
+        )
 
         self.information = -computing.safe_log2(1.0 / float(len(pool_words_information)))
 
@@ -138,10 +145,14 @@ class Wordle:
         self.best_guesses = pool_words_information
         if 1 < len(self.pool_words) <= _FULL_SCAN_POOL_THRESHOLD:
             dictionary_counter = vectorized_compendium.compute_word_counter_by_pattern_cross(
-                self.language_launcher.words, self.pool_words)
+                self.language_launcher.words, self.pool_words
+            )
             self.best_guesses = entropy.rank_words_by_entropy(
-                self.language_launcher.words, dictionary_counter, self.language_launcher.threads,
-                nbr_words=len(self.pool_words))
+                self.language_launcher.words,
+                dictionary_counter,
+                self.language_launcher.threads,
+                nbr_words=len(self.pool_words),
+            )
 
         tac = time.perf_counter() - tic
 
@@ -149,7 +160,6 @@ class Wordle:
         logger.info("Remaining information is %s", round(self.information, 2))
 
         return pool_words_information
-
 
     def submit_guess(self, guess: computing.Tord) -> computing.Tord | None:
         """Evaluate a guess against this game's target word (play mode).
@@ -161,7 +171,7 @@ class Wordle:
             computing.Tord | None: Resulting pattern, or `None` if `guess` isn't a valid word.
         """
         if self._is_invalid_word(guess):
-            guess_str = ''.join(chr(ord_letter + self.shift) for ord_letter in guess)
+            guess_str = "".join(chr(ord_letter + self.shift) for ord_letter in guess)
             logger.warning("Word %s is not allowed", guess_str)
             return None
 

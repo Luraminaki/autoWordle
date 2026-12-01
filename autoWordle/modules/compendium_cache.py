@@ -41,7 +41,12 @@ logger = logging.getLogger(__name__)
 class CacheDB:
     """A one-table-per-pattern SQLite cache of `(guess, word)` pairs."""
 
-    def __init__(self, db_file_path: str | pathlib.Path, patterns: Iterable[int] = (), build_mode: bool = False) -> None:
+    def __init__(
+        self,
+        db_file_path: str | pathlib.Path,
+        patterns: Iterable[int] = (),
+        build_mode: bool = False,
+    ) -> None:
         """Open (creating if needed) the cache database.
 
         Args:
@@ -70,17 +75,18 @@ class CacheDB:
                 # faster in small-scale trials - `journal_mode=OFF` (no
                 # journal at all) wins once the checkpoint threshold is
                 # crossed repeatedly during a large bulk load.
-                _ = self.db.execute('PRAGMA journal_mode=OFF')
-                _ = self.db.execute('PRAGMA synchronous=OFF')
-                _ = self.db.execute('PRAGMA locking_mode=EXCLUSIVE')
+                _ = self.db.execute("PRAGMA journal_mode=OFF")
+                _ = self.db.execute("PRAGMA synchronous=OFF")
+                _ = self.db.execute("PRAGMA locking_mode=EXCLUSIVE")
 
-            _ = self.db.execute('PRAGMA temp_store=MEMORY')
-            _ = self.db.execute('PRAGMA cache_size=-20000')  # ~20 MB page cache, negative = KB
+            _ = self.db.execute("PRAGMA temp_store=MEMORY")
+            _ = self.db.execute("PRAGMA cache_size=-20000")  # ~20 MB page cache, negative = KB
 
             with self.db:
                 for pattern in patterns:
-                    _ = self.db.execute(f'CREATE TABLE IF NOT EXISTS "{int(pattern)}" (guess INTEGER NOT NULL, word INTEGER NOT NULL)')
-
+                    _ = self.db.execute(
+                        f'CREATE TABLE IF NOT EXISTS "{int(pattern)}" (guess INTEGER NOT NULL, word INTEGER NOT NULL)'
+                    )
 
     def finish_build(self) -> None:
         """Downgrade a `build_mode=True` connection's exclusive lock back to normal sharing.
@@ -97,14 +103,13 @@ class CacheDB:
         right after a `build_mode=True` build; harmless otherwise.
         """
         with self.lock, self.db:
-            _ = self.db.execute('PRAGMA locking_mode=NORMAL')
-            _ = self.db.execute('PRAGMA journal_mode=WAL')
-            _ = self.db.execute('PRAGMA synchronous=NORMAL')
+            _ = self.db.execute("PRAGMA locking_mode=NORMAL")
+            _ = self.db.execute("PRAGMA journal_mode=WAL")
+            _ = self.db.execute("PRAGMA synchronous=NORMAL")
             # A real access is what actually applies the locking-mode change
             # (see above) - without this, it would silently wait for whatever
             # future query happens to run first.
-            _ = self.db.execute('SELECT 1')
-
+            _ = self.db.execute("SELECT 1")
 
     def add_entries(self, pattern: int, guess: list[int], word: list[int]) -> bool:
         """Insert every `(guess, word)` pair for a given pattern.
@@ -129,14 +134,16 @@ class CacheDB:
                 # would only force a full upfront materialization for no
                 # benefit - the strict-length check still fires during that
                 # same lazy iteration either way.
-                _ = self.db.executemany(f'INSERT INTO "{int(pattern)}" (guess, word) VALUES (?, ?)', zip(guess, word, strict=True))
+                _ = self.db.executemany(
+                    f'INSERT INTO "{int(pattern)}" (guess, word) VALUES (?, ?)',
+                    zip(guess, word, strict=True),
+                )
 
         except Exception:
             logger.exception("Failed to INSERT entries for pattern %s", pattern)
             return False
 
         return True
-
 
     def add_entries_batch(self, entries: dict[int, tuple[list[int], list[int]]]) -> bool:
         """Insert several patterns' `(guess, word)` pairs in a single transaction.
@@ -160,17 +167,21 @@ class CacheDB:
             with self.lock, self.db:
                 for pattern, (guess, word) in entries.items():
                     if not guess or len(guess) != len(word):
-                        logger.warning("Refusing to INSERT mismatched/empty entries for pattern %s", pattern)
+                        logger.warning(
+                            "Refusing to INSERT mismatched/empty entries for pattern %s", pattern
+                        )
                         continue
 
-                    _ = self.db.executemany(f'INSERT INTO "{int(pattern)}" (guess, word) VALUES (?, ?)', zip(guess, word, strict=True))
+                    _ = self.db.executemany(
+                        f'INSERT INTO "{int(pattern)}" (guess, word) VALUES (?, ?)',
+                        zip(guess, word, strict=True),
+                    )
 
         except Exception:
             logger.exception("Failed to INSERT batched entries")
             return False
 
         return True
-
 
     def get_entries(self, pattern: int) -> list[tuple[int, int]]:
         """Fetch every `(guess, word)` pair recorded for a given pattern.
@@ -196,7 +207,6 @@ class CacheDB:
             logger.exception("Failed to SELECT entries for pattern %s", pattern)
             return []
 
-
     def get_words_for_guess(self, pattern: int, guess: int) -> list[int]:
         """Fetch every target word recorded for a given pattern *and* guess.
 
@@ -217,7 +227,12 @@ class CacheDB:
         """
         try:
             with self.lock:
-                return [row[0] for row in self.db.execute(f'SELECT word FROM "{int(pattern)}" WHERE guess = ?', (guess,))]
+                return [
+                    row[0]
+                    for row in self.db.execute(
+                        f'SELECT word FROM "{int(pattern)}" WHERE guess = ?', (guess,)
+                    )
+                ]
 
         except sqlite3.OperationalError:
             logger.debug("No table for pattern %s (never occurred in the source pool)", pattern)
@@ -226,7 +241,6 @@ class CacheDB:
         except Exception:
             logger.exception("Failed to SELECT entries for pattern %s and guess %s", pattern, guess)
             return []
-
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""

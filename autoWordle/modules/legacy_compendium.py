@@ -18,7 +18,13 @@ import itertools
 from collections import Counter
 
 from autoWordle.modules import entropy
-from autoWordle.modules.computing import PatternCompendium, Tord, WordCounterByPattern, WordsInformation, compute_pattern
+from autoWordle.modules.computing import (
+    PatternCompendium,
+    Tord,
+    WordCounterByPattern,
+    WordsInformation,
+    compute_pattern,
+)
 
 
 def build_pattern_compendium(pool_words: set[Tord]) -> PatternCompendium:
@@ -69,7 +75,9 @@ def compute_word_counter_by_pattern(pattern_compendium: PatternCompendium) -> Wo
     return word_counter_by_pattern
 
 
-def compute_words_information(pool_words: set[Tord], pattern_compendium: PatternCompendium, threads: int = 0) -> WordsInformation:
+def compute_words_information(
+    pool_words: set[Tord], pattern_compendium: PatternCompendium, threads: int = 0
+) -> WordsInformation:
     """Rank every word in a pool by its entropy against that pool, in parallel.
 
     Args:

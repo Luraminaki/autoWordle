@@ -25,9 +25,16 @@ import string
 import tempfile
 import time
 
-from autoWordle.modules import compendium_cache, entropy, legacy_compendium, statics, vectorized_compendium, word_codec
+from autoWordle.modules import (
+    compendium_cache,
+    entropy,
+    legacy_compendium,
+    statics,
+    vectorized_compendium,
+    word_codec,
+)
 
-SHIFT = ord('a') - 10
+SHIFT = ord("a") - 10
 
 
 def make_synthetic_words(n: int, length: int = 5, seed: int = 0) -> set[tuple[int, ...]]:
@@ -71,11 +78,13 @@ def bench_old_pipeline(words: set[tuple[int, ...]]) -> None:
     tic = time.perf_counter()
     compendium = legacy_compendium.build_pattern_compendium(words)
     t_build = time.perf_counter() - tic
-    print(f"  [old] build_pattern_compendium:   {t_build:8.3f}s  ({len(compendium)} patterns, "
-          + f"{sum(len(v) for v in compendium.values())} pairs)")
+    print(
+        f"  [old] build_pattern_compendium:   {t_build:8.3f}s  ({len(compendium)} patterns, "
+        + f"{sum(len(v) for v in compendium.values())} pairs)"
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
-        db_path = pathlib.Path(tmp) / 'bench_old.sqlite'
+        db_path = pathlib.Path(tmp) / "bench_old.sqlite"
         tic = time.perf_counter()
 
         patterns = [word_codec.tord_to_int(pattern, 10) for pattern in compendium]
@@ -83,9 +92,11 @@ def bench_old_pipeline(words: set[tuple[int, ...]]) -> None:
 
         for pattern, combinations in zip(patterns, compendium.values(), strict=True):
             guesses, c_words = zip(*combinations, strict=True)
-            _ = cache.add_entries(pattern,
-                                  guess=[word_codec.tord_to_int(guess) for guess in guesses],
-                                  word=[word_codec.tord_to_int(word) for word in c_words])
+            _ = cache.add_entries(
+                pattern,
+                guess=[word_codec.tord_to_int(guess) for guess in guesses],
+                word=[word_codec.tord_to_int(word) for word in c_words],
+            )
 
         cache.close()
         t_cache = time.perf_counter() - tic
@@ -106,10 +117,12 @@ def bench_vectorized_pipeline(words: set[tuple[int, ...]], word_length: int) -> 
         words (set[tuple[int, ...]]): Word pool.
         word_length (int): Word length (needed to pre-create the right pattern tables).
     """
-    patterns = [word_codec.tord_to_int(pattern, 10) for pattern in statics.pattern_permutations(word_length)]
+    patterns = [
+        word_codec.tord_to_int(pattern, 10) for pattern in statics.pattern_permutations(word_length)
+    ]
 
     with tempfile.TemporaryDirectory() as tmp:
-        db_path = pathlib.Path(tmp) / 'bench_vectorized.sqlite'
+        db_path = pathlib.Path(tmp) / "bench_vectorized.sqlite"
         cache = compendium_cache.CacheDB(db_path, patterns, build_mode=True)
 
         tic = time.perf_counter()
@@ -119,8 +132,10 @@ def bench_vectorized_pipeline(words: set[tuple[int, ...]], word_length: int) -> 
         cache.close()
         size_mb = db_path.stat().st_size / (1024 * 1024)
         pairs = sum(sum(guess_counts.values()) for guess_counts in counter.values())
-        print(f"  [vectorized] stream_pattern_compendium_to_cache: {t_stream:8.3f}s  ({len(counter)} patterns, "
-              + f"{pairs} pairs, {size_mb:.2f} MB)")
+        print(
+            f"  [vectorized] stream_pattern_compendium_to_cache: {t_stream:8.3f}s  ({len(counter)} patterns, "
+            + f"{pairs} pairs, {size_mb:.2f} MB)"
+        )
 
     tic = time.perf_counter()
     _ = entropy.rank_words_by_entropy(words, counter, nbr_words=len(words))
@@ -162,9 +177,9 @@ def run_real(word_file: pathlib.Path, word_length: int = 5) -> None:
 def main() -> None:
     """Parse CLI args and run the requested benchmark sizes."""
     parser = argparse.ArgumentParser(description=__doc__)
-    _ = parser.add_argument('--sizes', type=int, nargs='*', default=[500, 1000])
-    _ = parser.add_argument('--real-file', type=str, default='')
-    _ = parser.add_argument('--word-length', type=int, default=5)
+    _ = parser.add_argument("--sizes", type=int, nargs="*", default=[500, 1000])
+    _ = parser.add_argument("--real-file", type=str, default="")
+    _ = parser.add_argument("--word-length", type=int, default=5)
     args = parser.parse_args()
 
     for n in args.sizes:
@@ -174,5 +189,5 @@ def main() -> None:
         run_real(pathlib.Path(args.real_file), args.word_length)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

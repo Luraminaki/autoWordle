@@ -163,15 +163,19 @@ def gather_pool_letters(pool_words: WordsInformation) -> tuple[set[int], dict[in
                 # moment that word had any repeated letter at all, instead of
                 # only the letter(s) that actually repeat.
                 if (count := word.count(letter)) > 1:
-                    dupes[letter] = count if dupes.get(letter, 0) < count else dupes.get(letter, count)
+                    dupes[letter] = (
+                        count if dupes.get(letter, 0) < count else dupes.get(letter, count)
+                    )
 
     return pool_letters, dupes
 
 
-def build_suggestion(pool_words_information: WordsInformation,
-                     pool_letters: set[int],
-                     pool_letters_dupes: dict[int, int],
-                     letter_extractor: LetterExtractor) -> list[WordsInformation | None]:
+def build_suggestion(
+    pool_words_information: WordsInformation,
+    pool_letters: set[int],
+    pool_letters_dupes: dict[int, int],
+    letter_extractor: LetterExtractor,
+) -> list[WordsInformation | None]:
     """Rank candidate words by how many still-unknown letters they'd test.
 
     Args:
@@ -193,7 +197,9 @@ def build_suggestion(pool_words_information: WordsInformation,
         # If the letter can have a dupe (according to the pool_words),
         # but we don't know for sure (because not tested),
         # then we don't add it in the known_letters (and should test it if possible)
-        if pool_letters_dupes.get(letter, 0) != 0 and pool_letters_dupes.get(letter, 0) > letter_extractor.incl.get(letter, 0):
+        if pool_letters_dupes.get(letter, 0) != 0 and pool_letters_dupes.get(
+            letter, 0
+        ) > letter_extractor.incl.get(letter, 0):
             continue
         known_letters.add(letter)
 

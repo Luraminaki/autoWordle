@@ -37,7 +37,7 @@ class NoTriesRemainingError(ValueError):
 # (which can include internal file paths, e.g. a PermissionError's repr) is
 # logged server-side via `logger.exception` instead, same policy as
 # `webapp.api_views._INTERNAL_ERROR` for unexpected route failures.
-_PRECOMPUTE_FAILURE_MESSAGE = 'Build failed - see server logs for details'
+_PRECOMPUTE_FAILURE_MESSAGE = "Build failed - see server logs for details"
 
 
 @dataclasses.dataclass
@@ -54,10 +54,16 @@ class GameSession:
 
 
 @overload
-def init_app_sources(app_root: pathlib.Path | None = None, client: Literal[False] = False) -> schemas.AppSources: ...
+def init_app_sources(
+    app_root: pathlib.Path | None = None, client: Literal[False] = False
+) -> schemas.AppSources: ...
 @overload
-def init_app_sources(app_root: pathlib.Path | None = None, *, client: Literal[True]) -> schemas.AppSourcesClientView: ...
-def init_app_sources(app_root: pathlib.Path | None = None, client: bool = False) -> schemas.AppSources | schemas.AppSourcesClientView:
+def init_app_sources(
+    app_root: pathlib.Path | None = None, *, client: Literal[True]
+) -> schemas.AppSourcesClientView: ...
+def init_app_sources(
+    app_root: pathlib.Path | None = None, client: bool = False
+) -> schemas.AppSources | schemas.AppSourcesClientView:
     """Load `config.json` and every available language's word list / solver data.
 
     `client` picks not just the runtime values but the returned Pydantic
@@ -79,7 +85,7 @@ def init_app_sources(app_root: pathlib.Path | None = None, client: bool = False)
         application configuration and sources.
     """
     app_root = app_root or paths.get_app_root()
-    conf = schemas.AppConfig.model_validate(paths.load_json_config(app_root / 'config.json'))
+    conf = schemas.AppConfig.model_validate(paths.load_json_config(app_root / "config.json"))
 
     data_folder = app_root / conf.data_folder
     # Plain word lists are ``*.txt``; a completed exhaustive precomputation for
@@ -89,21 +95,28 @@ def init_app_sources(app_root: pathlib.Path | None = None, client: bool = False)
     # from a single ``*.txt`` glob split on "contains an underscore", which
     # never matched anything since no ``.txt`` file is ever named that way -
     # exhaustive data was silently never discovered.
-    lang_files = list(data_folder.glob('*.txt'))
-    exhaustive_files = list(data_folder.glob('*_info.csv'))
+    lang_files = list(data_folder.glob("*.txt"))
+    exhaustive_files = list(data_folder.glob("*_info.csv"))
 
-    langs_raw = helpers.init_lang_app_data(lang_files, exhaustive_files, conf.default_word_lengths, client=client)
+    langs_raw = helpers.init_lang_app_data(
+        lang_files, exhaustive_files, conf.default_word_lengths, client=client
+    )
     game_modes = {mode.name: mode.value for mode in statics.GameMode}
 
     if client:
-        client_langs = {lang: schemas.LangSourceClient.model_validate(source) for lang, source in langs_raw.items()}
+        client_langs = {
+            lang: schemas.LangSourceClient.model_validate(source)
+            for lang, source in langs_raw.items()
+        }
         return schemas.AppSourcesClientView(config=conf, langs=client_langs, game_modes=game_modes)
 
     langs = {lang: schemas.LangSource.model_validate(source) for lang, source in langs_raw.items()}
     return schemas.AppSources(config=conf, langs=langs, game_modes=game_modes)
 
 
-def refresh_lang_launcher_if_stale(app_sources: schemas.AppSources, lang: str, word_length: int) -> helpers.LangLauncher | None:
+def refresh_lang_launcher_if_stale(
+    app_sources: schemas.AppSources, lang: str, word_length: int
+) -> helpers.LangLauncher | None:
     """Look up `(lang, word_length)`'s `LangLauncher`, loading fresh exhaustive data if it now exists on disk.
 
     `app_sources` is a plain in-memory structure shared across a single
@@ -134,8 +147,14 @@ def refresh_lang_launcher_if_stale(app_sources: schemas.AppSources, lang: str, w
         return None
 
     precomputed = lang_source.pre_computed.get(str(word_length))
-    if precomputed is not None and precomputed.lang_launcher is not None and precomputed.lang_launcher.words_information:
-        return precomputed.lang_launcher  # already loaded with real exhaustive data - fast path, no disk I/O
+    if (
+        precomputed is not None
+        and precomputed.lang_launcher is not None
+        and precomputed.lang_launcher.words_information
+    ):
+        return (
+            precomputed.lang_launcher
+        )  # already loaded with real exhaustive data - fast path, no disk I/O
 
     lang_path = precomputed.path if precomputed is not None else lang_source.path
     _, words_information_file = word_codec.get_data_paths(lang_path, word_length)
@@ -145,10 +164,15 @@ def refresh_lang_launcher_if_stale(app_sources: schemas.AppSources, lang: str, w
         # bare, PLAY-only launcher for this length, or None).
         return precomputed.lang_launcher if precomputed is not None else None
 
-    logger.info("Detected exhaustive data for %s/%d built elsewhere - loading it", lang, word_length)
-    fresh_launcher = helpers.LangLauncher(lang_path, compute_best_opening=True, word_length=word_length)
+    logger.info(
+        "Detected exhaustive data for %s/%d built elsewhere - loading it", lang, word_length
+    )
+    fresh_launcher = helpers.LangLauncher(
+        lang_path, compute_best_opening=True, word_length=word_length
+    )
     app_sources.langs[lang].pre_computed[str(word_length)] = schemas.PrecomputedEntry(
-        path=lang_path, length=word_length, lang_launcher=fresh_launcher, has_exhaustive_data=True)
+        path=lang_path, length=word_length, lang_launcher=fresh_launcher, has_exhaustive_data=True
+    )
     return fresh_launcher
 
 
@@ -188,18 +212,31 @@ def build_client_view(app_sources: schemas.AppSources) -> schemas.AppSourcesClie
     for lang, lang_source in app_sources.langs.items():
         client_pre_computed = {
             word_length_str: schemas.PrecomputedEntryClient(
-                path=entry.path.name, length=entry.length,
-                lang_launcher=str(entry.lang_launcher) if entry.lang_launcher is not None else 'None',
-                has_exhaustive_data=entry.has_exhaustive_data)
+                path=entry.path.name,
+                length=entry.length,
+                lang_launcher=str(entry.lang_launcher)
+                if entry.lang_launcher is not None
+                else "None",
+                has_exhaustive_data=entry.has_exhaustive_data,
+            )
             for word_length_str, entry in lang_source.pre_computed.items()
         }
-        client_langs[lang] = schemas.LangSourceClient(path=lang_source.path.name, pre_computed=client_pre_computed)
+        client_langs[lang] = schemas.LangSourceClient(
+            path=lang_source.path.name, pre_computed=client_pre_computed
+        )
 
-    return schemas.AppSourcesClientView(config=app_sources.config, langs=client_langs, game_modes=app_sources.game_modes)
+    return schemas.AppSourcesClientView(
+        config=app_sources.config, langs=client_langs, game_modes=app_sources.game_modes
+    )
 
 
-def create_game_session(lang: str, word_length: int, lang_launcher: helpers.LangLauncher | None,
-                        game_mode: statics.GameMode, max_tries: int = 6) -> GameSession:
+def create_game_session(
+    lang: str,
+    word_length: int,
+    lang_launcher: helpers.LangLauncher | None,
+    game_mode: statics.GameMode,
+    max_tries: int = 6,
+) -> GameSession:
     """Create a new game session.
 
     Args:
@@ -221,27 +258,39 @@ def create_game_session(lang: str, word_length: int, lang_launcher: helpers.Lang
             `game_mode` requires exhaustive solver data `lang_launcher` doesn't have.
     """
     if lang_launcher is None:
-        raise GameSessionNotAllowedError('No solver data available for the requested language/word length')
+        raise GameSessionNotAllowedError(
+            "No solver data available for the requested language/word length"
+        )
 
     # Not every LangLauncher has exhaustive data - it's only loaded for
     # language/length combinations already precomputed on disk (see
     # `helpers.init_lang_app_data`), so this must be checked per-launcher.
     if not lang_launcher.words_information and game_mode != statics.GameMode.GAME_MODE_PLAY:
-        raise GameSessionNotAllowedError(f'{game_mode.value} requires exhaustive solver data for this language/length')
+        raise GameSessionNotAllowedError(
+            f"{game_mode.value} requires exhaustive solver data for this language/length"
+        )
 
     session_uuid = str(uuid.uuid4())
     now = int(time.time())
 
     logger.info("Creating game_session %s", session_uuid)
 
-    meta = schemas.GameSessionMeta(session_uuid=session_uuid, lang=lang, word_length=word_length,
-                                   game_mode=game_mode, max_tries=max_tries,
-                                   created_timestamp=now, last_active_timestamp=now)
+    meta = schemas.GameSessionMeta(
+        session_uuid=session_uuid,
+        lang=lang,
+        word_length=word_length,
+        game_mode=game_mode,
+        max_tries=max_tries,
+        created_timestamp=now,
+        last_active_timestamp=now,
+    )
 
     return GameSession(meta=meta, game=wordle.Wordle(lang_launcher))
 
 
-def reset_game_session(session: GameSession, game_mode: statics.GameMode, max_tries: int = 6) -> None:
+def reset_game_session(
+    session: GameSession, game_mode: statics.GameMode, max_tries: int = 6
+) -> None:
     """Reset a game session to a fresh state, keeping its `session_uuid`.
 
     Args:
@@ -279,7 +328,7 @@ def get_word_to_guess(session: GameSession) -> str:
     Returns:
         str: The word to guess.
     """
-    return ''.join(chr(ord_letter + session.game.shift) for ord_letter in session.game.word)
+    return "".join(chr(ord_letter + session.game.shift) for ord_letter in session.game.word)
 
 
 def get_initial_hints(session: GameSession) -> schemas.GuessStats | None:
@@ -310,15 +359,19 @@ def get_initial_hints(session: GameSession) -> schemas.GuessStats | None:
         return None
 
     pool_letters, pool_letters_dupes = computing.gather_pool_letters(words_information)
-    suggestions = computing.build_suggestion(words_information, pool_letters, pool_letters_dupes, game.letter_extractor)
+    suggestions = computing.build_suggestion(
+        words_information, pool_letters, pool_letters_dupes, game.letter_extractor
+    )
     best_guess = words_information[0]
 
-    return schemas.GuessStats(pool_words=display.convert_pool_words(words_information, game.shift),
-                              pool_letters=display.convert_pool_letters(pool_letters, game.shift),
-                              pool_letters_dupes=display.convert_pool_letters_dupes(pool_letters_dupes, game.shift),
-                              elimination_suggestions=display.convert_elimination_suggestions(suggestions, game.shift),
-                              best_guess=display.convert_best_guess(best_guess, game.shift),
-                              information=game.information)
+    return schemas.GuessStats(
+        pool_words=display.convert_pool_words(words_information, game.shift),
+        pool_letters=display.convert_pool_letters(pool_letters, game.shift),
+        pool_letters_dupes=display.convert_pool_letters_dupes(pool_letters_dupes, game.shift),
+        elimination_suggestions=display.convert_elimination_suggestions(suggestions, game.shift),
+        best_guess=display.convert_best_guess(best_guess, game.shift),
+        information=game.information,
+    )
 
 
 def get_guess_stats(session: GameSession, word: str, pattern: str) -> schemas.GuessStats | None:
@@ -350,15 +403,18 @@ def get_guess_stats(session: GameSession, word: str, pattern: str) -> schemas.Gu
     if pool is None:
         return None
 
-    game.letter_extractor = computing.update_letter_extractor(game.letter_extractor,
-                                                              computing.build_letter_extractor(t_word, t_pattern))
+    game.letter_extractor = computing.update_letter_extractor(
+        game.letter_extractor, computing.build_letter_extractor(t_word, t_pattern)
+    )
     pool_letters, pool_letters_dupes = computing.gather_pool_letters(pool)
     # `game.best_guesses` reflects the *current* pool (pool-only entropy while
     # it's still large, full-dictionary-vs-current-pool entropy once it's
     # small enough - see `wordle.Wordle.submit_guess_and_pattern`), unlike
     # the static, precomputed-once-at-startup `language_launcher.words_information`
     # this used to be fed, which never adapted to the game's actual progress.
-    suggestions = computing.build_suggestion(game.best_guesses, pool_letters, pool_letters_dupes, game.letter_extractor)
+    suggestions = computing.build_suggestion(
+        game.best_guesses, pool_letters, pool_letters_dupes, game.letter_extractor
+    )
 
     if session.meta.game_mode == statics.GameMode.GAME_MODE_SOLVE:
         session.meta.guesses.append(word)
@@ -367,12 +423,14 @@ def get_guess_stats(session: GameSession, word: str, pattern: str) -> schemas.Gu
 
     best_guess = game.best_guesses[0] if game.best_guesses else None
 
-    return schemas.GuessStats(pool_words=display.convert_pool_words(pool, game.shift),
-                              pool_letters=display.convert_pool_letters(pool_letters, game.shift),
-                              pool_letters_dupes=display.convert_pool_letters_dupes(pool_letters_dupes, game.shift),
-                              elimination_suggestions=display.convert_elimination_suggestions(suggestions, game.shift),
-                              best_guess=display.convert_best_guess(best_guess, game.shift),
-                              information=game.information)
+    return schemas.GuessStats(
+        pool_words=display.convert_pool_words(pool, game.shift),
+        pool_letters=display.convert_pool_letters(pool_letters, game.shift),
+        pool_letters_dupes=display.convert_pool_letters_dupes(pool_letters_dupes, game.shift),
+        elimination_suggestions=display.convert_elimination_suggestions(suggestions, game.shift),
+        best_guess=display.convert_best_guess(best_guess, game.shift),
+        information=game.information,
+    )
 
 
 def submit_guess(session: GameSession, word: str) -> str | None:
@@ -405,12 +463,16 @@ def submit_guess(session: GameSession, word: str) -> str | None:
             meant to record guesses in that mode).
     """
     if session.meta.game_mode == statics.GameMode.GAME_MODE_SOLVE:
-        raise GameSessionNotAllowedError('submit_guess is not valid in GAME_MODE_SOLVE - use get_guess_stats instead')
+        raise GameSessionNotAllowedError(
+            "submit_guess is not valid in GAME_MODE_SOLVE - use get_guess_stats instead"
+        )
 
     if session.meta.current_tries >= session.meta.max_tries:
-        raise NoTriesRemainingError('No tries remaining for this session')
+        raise NoTriesRemainingError("No tries remaining for this session")
 
-    t_pattern = session.game.submit_guess(tuple(ord(letter) - session.game.shift for letter in word))
+    t_pattern = session.game.submit_guess(
+        tuple(ord(letter) - session.game.shift for letter in word)
+    )
 
     if not t_pattern:
         return None
@@ -425,8 +487,12 @@ def submit_guess(session: GameSession, word: str) -> str | None:
     return pattern
 
 
-def request_precompute(app_sources: schemas.AppSources, job_store: precompute_store.PrecomputeJobStore,
-                       lang: str, word_length: int) -> precompute_store.PrecomputeRequestResult:
+def request_precompute(
+    app_sources: schemas.AppSources,
+    job_store: precompute_store.PrecomputeJobStore,
+    lang: str,
+    word_length: int,
+) -> precompute_store.PrecomputeRequestResult:
     """Request an exhaustive-data build for `lang`/`word_length`.
 
     Only validates that `lang` is known - the actual build (in
@@ -457,20 +523,26 @@ def request_precompute(app_sources: schemas.AppSources, job_store: precompute_st
         PrecomputeNotAllowedError: If `lang` isn't a known language.
     """
     if lang not in app_sources.langs:
-        raise PrecomputeNotAllowedError(f'Unknown language {lang!r}')
+        raise PrecomputeNotAllowedError(f"Unknown language {lang!r}")
 
     # Checks (and refreshes, if another worker finished this build since
     # app_sources was last touched) the live state instead of reading
     # app_sources.langs[...] directly - see refresh_lang_launcher_if_stale.
     lang_launcher = refresh_lang_launcher_if_stale(app_sources, lang, word_length)
     if lang_launcher is not None and lang_launcher.words_information:
-        return precompute_store.PrecomputeRequestResult(status=statics.PrecomputeStatus.DONE, position=None, should_start=False)
+        return precompute_store.PrecomputeRequestResult(
+            status=statics.PrecomputeStatus.DONE, position=None, should_start=False
+        )
 
     return job_store.request(lang, word_length)
 
 
-def run_precompute_job(app_sources: schemas.AppSources, job_store: precompute_store.PrecomputeJobStore,
-                       lang: str, word_length: int) -> None:
+def run_precompute_job(
+    app_sources: schemas.AppSources,
+    job_store: precompute_store.PrecomputeJobStore,
+    lang: str,
+    word_length: int,
+) -> None:
     """Build exhaustive data for `lang`/`word_length`, then dispatch the next queued job if any.
 
     The background body scheduled via `fastapi.BackgroundTasks` by the
@@ -494,18 +566,34 @@ def run_precompute_job(app_sources: schemas.AppSources, job_store: precompute_st
         try:
             lang_file = app_sources.langs[current_lang].path
 
-            def progress_callback(fraction_done: float, eta_seconds: float,
-                                  lang: str = current_lang, word_length: int = current_word_length) -> None:
+            def progress_callback(
+                fraction_done: float,
+                eta_seconds: float,
+                lang: str = current_lang,
+                word_length: int = current_word_length,
+            ) -> None:
                 job_store.update_progress(lang, word_length, fraction_done, eta_seconds)
 
-            new_launcher = helpers.LangLauncher(lang_file, compute_best_opening=True, word_length=current_word_length,
-                                                progress_callback=progress_callback)
+            new_launcher = helpers.LangLauncher(
+                lang_file,
+                compute_best_opening=True,
+                word_length=current_word_length,
+                progress_callback=progress_callback,
+            )
 
-            app_sources.langs[current_lang].pre_computed[str(current_word_length)] = schemas.PrecomputedEntry(
-                path=lang_file, length=current_word_length, lang_launcher=new_launcher, has_exhaustive_data=True)
+            app_sources.langs[current_lang].pre_computed[str(current_word_length)] = (
+                schemas.PrecomputedEntry(
+                    path=lang_file,
+                    length=current_word_length,
+                    lang_launcher=new_launcher,
+                    has_exhaustive_data=True,
+                )
+            )
 
             current = job_store.mark_done(current_lang, current_word_length)
 
         except Exception:
             logger.exception("Precompute job failed for %s/%d", current_lang, current_word_length)
-            current = job_store.mark_failed(current_lang, current_word_length, _PRECOMPUTE_FAILURE_MESSAGE)
+            current = job_store.mark_failed(
+                current_lang, current_word_length, _PRECOMPUTE_FAILURE_MESSAGE
+            )

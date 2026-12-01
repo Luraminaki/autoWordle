@@ -26,7 +26,9 @@ from autoWordle.modules.computing import Tord, WordCounterByPattern, WordsInform
 _SERIAL_THRESHOLD = 2000
 
 
-def compute_word_entropy(word: Tord, word_counter_by_pattern: WordCounterByPattern, nbr_words: int) -> float:
+def compute_word_entropy(
+    word: Tord, word_counter_by_pattern: WordCounterByPattern, nbr_words: int
+) -> float:
     """Compute the Shannon entropy (in bits) of guessing `word` against a pool.
 
     Args:
@@ -41,7 +43,7 @@ def compute_word_entropy(word: Tord, word_counter_by_pattern: WordCounterByPatte
 
     for compendium_word_count in word_counter_by_pattern.values():
         match_probability = compendium_word_count.get(word, 0) / nbr_words
-        entropy += (match_probability * -safe_log2(match_probability))
+        entropy += match_probability * -safe_log2(match_probability)
 
     return entropy
 
@@ -78,8 +80,9 @@ def _entropy_worker(word: Tord) -> tuple[Tord, float]:
     return word, compute_word_entropy(word, _worker_word_counter_by_pattern, _worker_nbr_words)
 
 
-def _rank_words_by_entropy_serial(pool_words: set[Tord], word_counter_by_pattern: WordCounterByPattern,
-                                  nbr_words: int) -> WordsInformation:
+def _rank_words_by_entropy_serial(
+    pool_words: set[Tord], word_counter_by_pattern: WordCounterByPattern, nbr_words: int
+) -> WordsInformation:
     """Rank every word in a pool by its entropy, in the current process - no worker pool.
 
     Args:
@@ -90,12 +93,19 @@ def _rank_words_by_entropy_serial(pool_words: set[Tord], word_counter_by_pattern
     Returns:
         WordsInformation: `(word, entropy)` pairs sorted by entropy, descending.
     """
-    results = [(word, compute_word_entropy(word, word_counter_by_pattern, nbr_words)) for word in pool_words]
+    results = [
+        (word, compute_word_entropy(word, word_counter_by_pattern, nbr_words))
+        for word in pool_words
+    ]
     return sorted(results, key=lambda x: x[1], reverse=True)
 
 
-def rank_words_by_entropy(pool_words: set[Tord], word_counter_by_pattern: WordCounterByPattern,
-                          threads: int = 0, nbr_words: int | None = None) -> WordsInformation:
+def rank_words_by_entropy(
+    pool_words: set[Tord],
+    word_counter_by_pattern: WordCounterByPattern,
+    threads: int = 0,
+    nbr_words: int | None = None,
+) -> WordsInformation:
     """Rank every word in a pool by its entropy against a target pool.
 
     Args:
@@ -129,8 +139,11 @@ def rank_words_by_entropy(pool_words: set[Tord], word_counter_by_pattern: WordCo
 
     chunksize = max(1, len(pool_words) // (threads * 4) or 1)
 
-    with ProcessPoolExecutor(max_workers=threads, initializer=_entropy_worker_init,
-                             initargs=(word_counter_by_pattern, nbr_words)) as executor:
+    with ProcessPoolExecutor(
+        max_workers=threads,
+        initializer=_entropy_worker_init,
+        initargs=(word_counter_by_pattern, nbr_words),
+    ) as executor:
         results = list(executor.map(_entropy_worker, pool_words, chunksize=chunksize))
 
     return sorted(results, key=lambda x: x[1], reverse=True)

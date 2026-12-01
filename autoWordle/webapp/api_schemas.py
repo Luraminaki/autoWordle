@@ -19,13 +19,13 @@ class StatusResponse(BaseModel):
     """Common envelope shared by every API response."""
 
     status: statics.StatusFunction
-    error: str = ''
+    error: str = ""
 
 
 class VersionResponse(StatusResponse):
     """Response body for `GET /version`."""
 
-    version: str = ''
+    version: str = ""
 
 
 class ActiveGamesResponse(StatusResponse):
@@ -104,7 +104,7 @@ class WordToGuessRequest(BaseModel):
 class WordToGuessResponse(StatusResponse):
     """Response body for `POST /get_word_to_guess`."""
 
-    word: str = ''
+    word: str = ""
 
 
 class GuessStatsRequest(BaseModel):

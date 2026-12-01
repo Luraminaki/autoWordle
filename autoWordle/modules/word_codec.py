@@ -75,7 +75,7 @@ def get_words_list(path: pathlib.Path, word_length: int, shift: int) -> set[Tord
         logger.warning("Invalid path for file %s", path)
         return words
 
-    with path.open('r', encoding='utf-8') as fp:
+    with path.open("r", encoding="utf-8") as fp:
         for line in fp:
             word = unidecode.unidecode(line.strip()).lower()
             if len(word) == word_length and word.isalpha():
@@ -94,16 +94,22 @@ def get_data_paths(words_file: pathlib.Path, word_length: int) -> tuple[pathlib.
     Returns:
         tuple[pathlib.Path, pathlib.Path]: `(cache_file, words_information_file)`.
     """
-    cache_path = str(words_file).replace(words_file.name, f"{words_file.stem}_{word_length}_compendium.sqlite")
+    cache_path = str(words_file).replace(
+        words_file.name, f"{words_file.stem}_{word_length}_compendium.sqlite"
+    )
     cache_file = pathlib.Path(cache_path).expanduser()
 
-    words_information_path = str(words_file).replace(words_file.name, f"{words_file.stem}_{word_length}_info.csv")
+    words_information_path = str(words_file).replace(
+        words_file.name, f"{words_file.stem}_{word_length}_info.csv"
+    )
     words_information_file = pathlib.Path(words_information_path).expanduser()
 
     return cache_file, words_information_file
 
 
-def save_words_information(path: pathlib.Path, words_information: WordsInformation, shift: int) -> None:
+def save_words_information(
+    path: pathlib.Path, words_information: WordsInformation, shift: int
+) -> None:
     """Persist an entropy ranking to a CSV sidecar file.
 
     Args:
@@ -118,11 +124,11 @@ def save_words_information(path: pathlib.Path, words_information: WordsInformati
     # mode also translates the `\n` inside csv.writer's own `\r\n` terminator
     # on Windows, doubling every row separator into `\r\r\n` - `csv.reader`
     # then chokes on the resulting blank rows.
-    with path.open('a', encoding='utf-8', newline='') as fp:
+    with path.open("a", encoding="utf-8", newline="") as fp:
         writer = csv.writer(fp)
 
         for word, entropy in words_information:
-            writer.writerow([''.join(chr(letter + shift) for letter in word), entropy])
+            writer.writerow(["".join(chr(letter + shift) for letter in word), entropy])
 
 
 def load_words_information(path: pathlib.Path, shift: int) -> WordsInformation:
@@ -137,6 +143,9 @@ def load_words_information(path: pathlib.Path, shift: int) -> WordsInformation:
     """
     # See save_words_information's `newline=''` note - the csv module docs
     # recommend it symmetrically for reading too.
-    with path.open('r', encoding='utf-8', newline='') as fp:
+    with path.open("r", encoding="utf-8", newline="") as fp:
         reader = csv.reader(fp)
-        return [(tuple(ord(letter) - shift for letter in word), float(entropy)) for word, entropy in reader]
+        return [
+            (tuple(ord(letter) - shift for letter in word), float(entropy))
+            for word, entropy in reader
+        ]

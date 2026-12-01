@@ -24,9 +24,9 @@ class GameMode(enum.StrEnum):
     and through FastAPI/Pydantic validation without extra conversion.
     """
 
-    GAME_MODE_PLAY = 'GAME_MODE_PLAY'
-    GAME_MODE_SOLVE = 'GAME_MODE_SOLVE'
-    GAME_MODE_ASSISTED = 'GAME_MODE_ASSISTED'
+    GAME_MODE_PLAY = "GAME_MODE_PLAY"
+    GAME_MODE_SOLVE = "GAME_MODE_SOLVE"
+    GAME_MODE_ASSISTED = "GAME_MODE_ASSISTED"
 
 
 class StatusFunction(enum.StrEnum):
@@ -36,12 +36,12 @@ class StatusFunction(enum.StrEnum):
     plain status name (e.g. `"SUCCESS"`), not an opaque integer.
     """
 
-    SUCCESS = 'SUCCESS'
-    FAIL = 'FAIL'
-    ONGOING = 'ONGOING'
-    DONE = 'DONE'
-    ERROR = 'ERROR'
-    WARNING = 'WARNING'
+    SUCCESS = "SUCCESS"
+    FAIL = "FAIL"
+    ONGOING = "ONGOING"
+    DONE = "DONE"
+    ERROR = "ERROR"
+    WARNING = "WARNING"
 
 
 class PrecomputeStatus(enum.StrEnum):
@@ -52,16 +52,16 @@ class PrecomputeStatus(enum.StrEnum):
     boundary, with no separate mapping needed either direction.
     """
 
-    QUEUED = 'queued'
-    RUNNING = 'running'
-    DONE = 'done'
-    FAILED = 'failed'
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
 
 
 _PATTERN_TO_EMOJI = {
-    StatusLetter.MISS: '⬛',
-    StatusLetter.MISPLACED: '🟨',
-    StatusLetter.EXACT: '🟩',
+    StatusLetter.MISS: "⬛",
+    StatusLetter.MISPLACED: "🟨",
+    StatusLetter.EXACT: "🟩",
 }
 _EMOJI_TO_PATTERN = {emoji: status.value for status, emoji in _PATTERN_TO_EMOJI.items()}
 
@@ -75,7 +75,7 @@ def pattern_to_emoji(pattern: tuple[int, ...]) -> str:
     Returns:
         str: Emoji string (e.g. `"🟩⬛🟨⬛⬛"`).
     """
-    return ''.join(_PATTERN_TO_EMOJI[StatusLetter(x)] for x in pattern)
+    return "".join(_PATTERN_TO_EMOJI[StatusLetter(x)] for x in pattern)
 
 
 def emoji_to_pattern(pattern: str) -> str:
@@ -87,7 +87,7 @@ def emoji_to_pattern(pattern: str) -> str:
     Returns:
         str: Digit string (e.g. `"31211"`), one `StatusLetter` value per character.
     """
-    return ''.join(str(_EMOJI_TO_PATTERN[x]) for x in pattern)
+    return "".join(str(_EMOJI_TO_PATTERN[x]) for x in pattern)
 
 
 def pattern_permutations(word_length: int = 5) -> set[tuple[int, ...]]:
@@ -99,4 +99,8 @@ def pattern_permutations(word_length: int = 5) -> set[tuple[int, ...]]:
     Returns:
         set[tuple[int, ...]]: All `3 ** word_length` possible patterns.
     """
-    return set(it.product([StatusLetter.MISS, StatusLetter.MISPLACED, StatusLetter.EXACT], repeat=word_length))
+    return set(
+        it.product(
+            [StatusLetter.MISS, StatusLetter.MISPLACED, StatusLetter.EXACT], repeat=word_length
+        )
+    )

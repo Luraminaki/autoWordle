@@ -21,7 +21,7 @@ def _configure_logging() -> None:
     handler exists to catch them.
     """
     app_root = paths.get_app_root()
-    conf = schemas.AppConfig.model_validate(paths.load_json_config(app_root / 'config.json'))
+    conf = schemas.AppConfig.model_validate(paths.load_json_config(app_root / "config.json"))
     logging_utils.configure_logging(level=conf.logging_level)
 
 
@@ -37,7 +37,7 @@ def create_app() -> FastAPI:
     # load, which must happen after `_configure_logging()` above.
     from autoWordle.webapp import api_views
 
-    fastapi_app = FastAPI(title='autoWordle', description='Wordle / Motus solver game web app.')
+    fastapi_app = FastAPI(title="autoWordle", description="Wordle / Motus solver game web app.")
 
     # No `allow_credentials=True`: this API has no cookie-based auth, and
     # combining it with a wildcard origin is invalid per the CORS spec anyway
@@ -45,17 +45,19 @@ def create_app() -> FastAPI:
     # Origin, which would grant every origin credentialed access).
     fastapi_app.add_middleware(
         CORSMiddleware,
-        allow_origins=['*'],
-        allow_methods=['*'],
-        allow_headers=['*'],
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
-    frontend_dir = paths.get_app_root() / 'frontend'
+    frontend_dir = paths.get_app_root() / "frontend"
 
     # MUST be in that specific order, else it doesn't work
     fastapi_app.include_router(api_views.route)
     if frontend_dir.is_dir():
-        fastapi_app.mount('/', staticfiles.StaticFiles(directory=frontend_dir, html=True), name='autoWordle')
+        fastapi_app.mount(
+            "/", staticfiles.StaticFiles(directory=frontend_dir, html=True), name="autoWordle"
+        )
 
     return fastapi_app
 

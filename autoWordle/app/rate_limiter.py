@@ -75,7 +75,11 @@ class RateLimiter:
         if (now - self._last_sweep) < self.window_seconds:
             return
 
-        stale_keys = [key for key, hits in self._hits.items() if not hits or (now - hits[-1]) > self.window_seconds]
+        stale_keys = [
+            key
+            for key, hits in self._hits.items()
+            if not hits or (now - hits[-1]) > self.window_seconds
+        ]
         for key in stale_keys:
             del self._hits[key]
 

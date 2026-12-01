@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.modules.computing`."""
 
-#===================================================================================================
+# ===================================================================================================
 from autoWordle.modules import computing, statics
 
-#===================================================================================================
+# ===================================================================================================
 
 MISS = statics.StatusLetter.MISS.value
 MISPLACED = statics.StatusLetter.MISPLACED.value
@@ -47,7 +47,13 @@ def test_compute_pattern_misplaced_survives_later_exact_match_on_same_letter() -
     # permanently losing it and leaving index 3 as MISS instead.
     guess = (19, 14, 21, 21, 34)
     word = (10, 21, 21, 10, 34)
-    assert computing.compute_pattern(guess=guess, word=word) == (MISS, MISS, EXACT, MISPLACED, EXACT)
+    assert computing.compute_pattern(guess=guess, word=word) == (
+        MISS,
+        MISS,
+        EXACT,
+        MISPLACED,
+        EXACT,
+    )
 
 
 def test_build_letter_extractor_and_update() -> None:
@@ -68,12 +74,14 @@ def test_build_letter_extractor_and_update() -> None:
 
     # A higher count from a later guess still correctly wins over a lower one...
     merged_higher = computing.update_letter_extractor(
-        computing.LetterExtractor(incl={1: 1}), computing.LetterExtractor(incl={1: 2}))
+        computing.LetterExtractor(incl={1: 1}), computing.LetterExtractor(incl={1: 2})
+    )
     assert merged_higher.incl == {1: 2}
 
     # ...and a lower count from a later guess doesn't overwrite a higher one.
     merged_lower = computing.update_letter_extractor(
-        computing.LetterExtractor(incl={1: 2}), computing.LetterExtractor(incl={1: 1}))
+        computing.LetterExtractor(incl={1: 2}), computing.LetterExtractor(incl={1: 1})
+    )
     assert merged_lower.incl == {1: 2}
 
 

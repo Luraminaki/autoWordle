@@ -27,8 +27,12 @@ def reset_logging() -> None:
         root.removeFilter(log_filter)
 
 
-def configure_logging(log_file_stem: str = 'autoWordle', level: int | str = logging.INFO,
-                      max_bytes: int = _DEFAULT_MAX_BYTES, backup_count: int = _DEFAULT_BACKUP_COUNT) -> None:
+def configure_logging(
+    log_file_stem: str = "autoWordle",
+    level: int | str = logging.INFO,
+    max_bytes: int = _DEFAULT_MAX_BYTES,
+    backup_count: int = _DEFAULT_BACKUP_COUNT,
+) -> None:
     """Configure root logging once: a rotating file handler plus console output.
 
     Format includes `%(funcName)s`, so callers no longer need the
@@ -57,10 +61,15 @@ def configure_logging(log_file_stem: str = 'autoWordle', level: int | str = logg
 
     logging.basicConfig(
         level=level,
-        format='[%(asctime)s] [%(process)s] [%(name)s] [%(levelname)s]: %(funcName)s -- %(message)s',
+        format="[%(asctime)s] [%(process)s] [%(name)s] [%(levelname)s]: %(funcName)s -- %(message)s",
         handlers=[
-            RotatingFileHandler(f'{log_file_stem}.{os.getpid()}.log', mode='a', maxBytes=max_bytes,
-                                backupCount=backup_count, encoding='utf-8'),
+            RotatingFileHandler(
+                f"{log_file_stem}.{os.getpid()}.log",
+                mode="a",
+                maxBytes=max_bytes,
+                backupCount=backup_count,
+                encoding="utf-8",
+            ),
             logging.StreamHandler(),
         ],
     )

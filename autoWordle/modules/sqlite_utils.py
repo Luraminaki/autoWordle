@@ -40,18 +40,24 @@ def open_connection(db_path: str, *, wal: bool = True) -> sqlite3.Connection:
         - callers still create their own tables/further pragmas.
     """
     db = sqlite3.connect(db_path, timeout=5.0, isolation_level=None, check_same_thread=False)
-    _ = db.execute('PRAGMA busy_timeout=5000')
+    _ = db.execute("PRAGMA busy_timeout=5000")
 
     if wal:
-        _ = db.execute('PRAGMA journal_mode=WAL')
-        _ = db.execute('PRAGMA synchronous=NORMAL')
+        _ = db.execute("PRAGMA journal_mode=WAL")
+        _ = db.execute("PRAGMA synchronous=NORMAL")
 
     return db
 
 
-def delete_older_than(db: sqlite3.Connection, table: str, timestamp_column: str,
-                      threshold_seconds: float, now: float,
-                      extra_where: str = '', extra_params: tuple = ()) -> int:
+def delete_older_than(
+    db: sqlite3.Connection,
+    table: str,
+    timestamp_column: str,
+    threshold_seconds: float,
+    now: float,
+    extra_where: str = "",
+    extra_params: tuple = (),
+) -> int:
     """Delete every row of `table` whose `timestamp_column` is at least `threshold_seconds` old.
 
     Shared by `session_store.SessionStore.delete_expired` and
@@ -77,6 +83,7 @@ def delete_older_than(db: sqlite3.Connection, table: str, timestamp_column: str,
         int: Number of rows deleted.
     """
     cursor = db.execute(
-        f'DELETE FROM {table} WHERE (? - {timestamp_column}) >= ?{extra_where}',
-        (now, threshold_seconds, *extra_params))
+        f"DELETE FROM {table} WHERE (? - {timestamp_column}) >= ?{extra_where}",
+        (now, threshold_seconds, *extra_params),
+    )
     return cursor.rowcount

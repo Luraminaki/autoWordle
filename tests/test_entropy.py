@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.modules.entropy`."""
 
-#===================================================================================================
+# ===================================================================================================
 import pytest
 
 from autoWordle.modules import entropy, legacy_compendium
 
-#===================================================================================================
+# ===================================================================================================
 
 
 def test_rank_words_by_entropy_uses_explicit_nbr_words_not_pool_size() -> None:
@@ -22,18 +22,30 @@ def test_rank_words_by_entropy_uses_explicit_nbr_words_not_pool_size() -> None:
     }
     explicit_nbr_words = 10  # deliberately different from len(guesses) == 2
 
-    actual = entropy.rank_words_by_entropy(guesses, word_counter_by_pattern, threads=1, nbr_words=explicit_nbr_words)
+    actual = entropy.rank_words_by_entropy(
+        guesses, word_counter_by_pattern, threads=1, nbr_words=explicit_nbr_words
+    )
 
     expected = sorted(
-        ((word, entropy.compute_word_entropy(word, word_counter_by_pattern, explicit_nbr_words)) for word in guesses),
-        key=lambda x: x[1], reverse=True)
+        (
+            (word, entropy.compute_word_entropy(word, word_counter_by_pattern, explicit_nbr_words))
+            for word in guesses
+        ),
+        key=lambda x: x[1],
+        reverse=True,
+    )
     assert actual == expected
 
     # Sanity check that the denominator actually matters here (otherwise this
     # test wouldn't catch a regression back to always using len(pool_words)).
     wrong_denominator = sorted(
-        ((word, entropy.compute_word_entropy(word, word_counter_by_pattern, len(guesses))) for word in guesses),
-        key=lambda x: x[1], reverse=True)
+        (
+            (word, entropy.compute_word_entropy(word, word_counter_by_pattern, len(guesses)))
+            for word in guesses
+        ),
+        key=lambda x: x[1],
+        reverse=True,
+    )
     assert actual != wrong_denominator
 
 
@@ -47,26 +59,28 @@ def test_rank_words_by_entropy_serial_matches_parallel(monkeypatch: pytest.Monke
     compendium = legacy_compendium.build_pattern_compendium(words)
     word_counter_by_pattern = legacy_compendium.compute_word_counter_by_pattern(compendium)
 
-    monkeypatch.setattr(entropy, '_SERIAL_THRESHOLD', 0)
+    monkeypatch.setattr(entropy, "_SERIAL_THRESHOLD", 0)
     parallel = entropy.rank_words_by_entropy(words, word_counter_by_pattern, threads=2)
 
-    monkeypatch.setattr(entropy, '_SERIAL_THRESHOLD', 1_000_000)
+    monkeypatch.setattr(entropy, "_SERIAL_THRESHOLD", 1_000_000)
     serial = entropy.rank_words_by_entropy(words, word_counter_by_pattern, threads=2)
 
     assert serial == parallel
 
 
-def test_rank_words_by_entropy_below_threshold_does_not_use_process_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rank_words_by_entropy_below_threshold_does_not_use_process_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # Confirms the gate actually skips ProcessPoolExecutor below the
     # threshold, not just that results happen to match.
     words = {(1, 2, 3), (4, 5, 6)}
     word_counter_by_pattern = {(1, 1, 1): {(1, 2, 3): 1, (4, 5, 6): 1}}
 
     def _boom(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError('ProcessPoolExecutor should not be used below _SERIAL_THRESHOLD')
+        raise AssertionError("ProcessPoolExecutor should not be used below _SERIAL_THRESHOLD")
 
-    monkeypatch.setattr(entropy, '_SERIAL_THRESHOLD', 1_000_000)
-    monkeypatch.setattr(entropy, 'ProcessPoolExecutor', _boom)
+    monkeypatch.setattr(entropy, "_SERIAL_THRESHOLD", 1_000_000)
+    monkeypatch.setattr(entropy, "ProcessPoolExecutor", _boom)
 
     result = entropy.rank_words_by_entropy(words, word_counter_by_pattern, threads=1)
 

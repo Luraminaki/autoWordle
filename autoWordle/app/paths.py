@@ -10,12 +10,12 @@ import json
 import os
 import pathlib
 
-APP_ROOT_ENV_VAR = 'AUTOWORDLE_APP_ROOT'
+APP_ROOT_ENV_VAR = "AUTOWORDLE_APP_ROOT"
 
 # Matches `pyproject.toml`'s `[project] name` - the installed distribution's
 # metadata is the single source of truth for the running version (see
 # `get_app_version`), instead of a second copy hardcoded in `config.json`.
-_DISTRIBUTION_NAME = 'autowordle'
+_DISTRIBUTION_NAME = "autowordle"
 
 
 def get_app_root() -> pathlib.Path:
@@ -50,7 +50,7 @@ def load_json_config(path: pathlib.Path) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Config file not found: {path}")
 
-    return json.loads(path.read_text(encoding='utf-8'))
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def get_app_version() -> str:
@@ -68,4 +68,4 @@ def get_app_version() -> str:
     try:
         return importlib.metadata.version(_DISTRIBUTION_NAME)
     except importlib.metadata.PackageNotFoundError:
-        return '0.0.0-dev'
+        return "0.0.0-dev"

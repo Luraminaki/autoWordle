@@ -49,7 +49,7 @@ class SessionStore:
         self.db: sqlite3.Connection = sqlite_utils.open_connection(str(db_path))
 
         with self.lock, self.db:
-                _ = self.db.execute('''
+            _ = self.db.execute("""
                     CREATE TABLE IF NOT EXISTS sessions (
                         session_uuid TEXT PRIMARY KEY,
                         lang TEXT NOT NULL,
@@ -66,8 +66,7 @@ class SessionStore:
                         information REAL NOT NULL,
                         letter_extractor TEXT NOT NULL
                     )
-                ''')
-
+                """)
 
     def _lang_launcher(self, lang: str, word_length: int) -> helpers.LangLauncher | None:
         """Look up the live `LangLauncher` a stored session belongs to.
@@ -85,24 +84,32 @@ class SessionStore:
         precomputed = lang_source.pre_computed.get(str(word_length)) if lang_source else None
         return precomputed.lang_launcher if precomputed else None
 
-
     def _build_row(self, session: models.GameSession) -> tuple:
         """Build the SQL row tuple for `session` - shared by `save`/`save_if_under_limit`."""
         game = session.game
         meta = session.meta
 
         return (
-            meta.session_uuid, meta.lang, meta.word_length, meta.game_mode.value,
-            meta.max_tries, meta.current_tries, json.dumps(meta.guesses), json.dumps(meta.patterns),
-            meta.created_timestamp, meta.last_active_timestamp,
-            word_codec.tord_to_int(game.word), json.dumps([word_codec.tord_to_int(word) for word in game.pool_words]),
-            game.information, json.dumps(dataclasses.asdict(game.letter_extractor)),
+            meta.session_uuid,
+            meta.lang,
+            meta.word_length,
+            meta.game_mode.value,
+            meta.max_tries,
+            meta.current_tries,
+            json.dumps(meta.guesses),
+            json.dumps(meta.patterns),
+            meta.created_timestamp,
+            meta.last_active_timestamp,
+            word_codec.tord_to_int(game.word),
+            json.dumps([word_codec.tord_to_int(word) for word in game.pool_words]),
+            game.information,
+            json.dumps(dataclasses.asdict(game.letter_extractor)),
         )
-
 
     def _insert_row(self, row: tuple) -> None:
         """Insert/overwrite a session row. Caller must already hold `self.lock`/`self.db`."""
-        self.db.execute('''
+        self.db.execute(
+            """
             INSERT INTO sessions (session_uuid, lang, word_length, game_mode, max_tries, current_tries,
                                   guesses, patterns, created_timestamp, last_active_timestamp,
                                   word, pool_words, information, letter_extractor)
@@ -112,8 +119,9 @@ class SessionStore:
                 guesses=excluded.guesses, patterns=excluded.patterns, last_active_timestamp=excluded.last_active_timestamp,
                 word=excluded.word, pool_words=excluded.pool_words, information=excluded.information,
                 letter_extractor=excluded.letter_extractor
-        ''', row)
-
+        """,
+            row,
+        )
 
     def save(self, session: models.GameSession) -> None:
         """Persist a session, inserting or overwriting it by `session_uuid`.
@@ -123,7 +131,6 @@ class SessionStore:
         """
         with self.lock, self.db:
             self._insert_row(self._build_row(session))
-
 
     def save_if_under_limit(self, session: models.GameSession, max_sessions: int) -> bool:
         """Persist a *new* session, but only if the current count is under `max_sessions`.
@@ -143,13 +150,12 @@ class SessionStore:
             already reached (session is NOT persisted in that case).
         """
         with self.lock, self.db:
-            current_count = self.db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
+            current_count = self.db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
             if current_count >= max_sessions:
                 return False
 
             self._insert_row(self._build_row(session))
             return True
-
 
     def load(self, session_uuid: str) -> models.GameSession | None:
         """Load a session by `session_uuid`.
@@ -162,7 +168,9 @@ class SessionStore:
             exist, or its language/word length is no longer available.
         """
         with self.lock:
-            cursor = self.db.execute('SELECT * FROM sessions WHERE session_uuid = ?', (session_uuid,))
+            cursor = self.db.execute(
+                "SELECT * FROM sessions WHERE session_uuid = ?", (session_uuid,)
+            )
             columns = [description[0] for description in cursor.description]
             row = cursor.fetchone()
 
@@ -171,33 +179,45 @@ class SessionStore:
 
         record = dict(zip(columns, row, strict=True))
 
-        lang_launcher = self._lang_launcher(record['lang'], record['word_length'])
+        lang_launcher = self._lang_launcher(record["lang"], record["word_length"])
         if lang_launcher is None:
-            logger.warning("Session %s refers to an unavailable language/word_length (%s/%d)",
-                           session_uuid, record['lang'], record['word_length'])
+            logger.warning(
+                "Session %s refers to an unavailable language/word_length (%s/%d)",
+                session_uuid,
+                record["lang"],
+                record["word_length"],
+            )
             return None
 
         meta = schemas.GameSessionMeta(
-            session_uuid=record['session_uuid'], lang=record['lang'], word_length=record['word_length'],
-            game_mode=record['game_mode'], max_tries=record['max_tries'], current_tries=record['current_tries'],
-            guesses=json.loads(record['guesses']), patterns=json.loads(record['patterns']),
-            created_timestamp=record['created_timestamp'], last_active_timestamp=record['last_active_timestamp'],
+            session_uuid=record["session_uuid"],
+            lang=record["lang"],
+            word_length=record["word_length"],
+            game_mode=record["game_mode"],
+            max_tries=record["max_tries"],
+            current_tries=record["current_tries"],
+            guesses=json.loads(record["guesses"]),
+            patterns=json.loads(record["patterns"]),
+            created_timestamp=record["created_timestamp"],
+            last_active_timestamp=record["last_active_timestamp"],
         )
 
         game = wordle.Wordle(lang_launcher)
-        game.word = word_codec.tord_from_int(record['word'], record['word_length'])
-        game.pool_words = {word_codec.tord_from_int(packed, record['word_length'])
-                           for packed in json.loads(record['pool_words'])}
-        game.information = record['information']
+        game.word = word_codec.tord_from_int(record["word"], record["word_length"])
+        game.pool_words = {
+            word_codec.tord_from_int(packed, record["word_length"])
+            for packed in json.loads(record["pool_words"])
+        }
+        game.information = record["information"]
         # JSON object keys are always strings; `letter_extractor`'s inner
         # dicts are keyed by shifted-ordinal ints, so they need converting back.
-        raw_extractor: dict[str, dict[int, int]] = json.loads(record['letter_extractor'])
+        raw_extractor: dict[str, dict[int, int]] = json.loads(record["letter_extractor"])
         game.letter_extractor = computing.LetterExtractor(
-            incl={int(letter): count for letter, count in raw_extractor['incl'].items()},
-            excl={int(letter): count for letter, count in raw_extractor['excl'].items()})
+            incl={int(letter): count for letter, count in raw_extractor["incl"].items()},
+            excl={int(letter): count for letter, count in raw_extractor["excl"].items()},
+        )
 
         return models.GameSession(meta=meta, game=game)
-
 
     def delete(self, session_uuid: str) -> None:
         """Delete a session by `session_uuid`. A no-op if it doesn't exist.
@@ -206,8 +226,7 @@ class SessionStore:
             session_uuid (str): Session to delete.
         """
         with self.lock, self.db:
-            _ = self.db.execute('DELETE FROM sessions WHERE session_uuid = ?', (session_uuid,))
-
+            _ = self.db.execute("DELETE FROM sessions WHERE session_uuid = ?", (session_uuid,))
 
     def count(self) -> int:
         """Report how many sessions are currently stored.
@@ -216,8 +235,7 @@ class SessionStore:
             int: Number of stored sessions.
         """
         with self.lock:
-            return self.db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
-
+            return self.db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
 
     def delete_expired(self, ttl_seconds: int) -> int:
         """Delete every session inactive for at least `ttl_seconds`.
@@ -231,8 +249,9 @@ class SessionStore:
         now = int(time.time())
 
         with self.lock, self.db:
-            return sqlite_utils.delete_older_than(self.db, 'sessions', 'last_active_timestamp', ttl_seconds, now)
-
+            return sqlite_utils.delete_older_than(
+                self.db, "sessions", "last_active_timestamp", ttl_seconds, now
+            )
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
