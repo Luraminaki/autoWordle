@@ -22,8 +22,9 @@ Requires **Python 3.12+**.
 Two install options below, and every OS section shows both:
 - `pip install -e .` - just the app itself (FastAPI, numpy, etc.) - all you
   need to **run** the game.
-- `pip install -e ".[dev]"` - adds `ruff`/`pytest`/`pytest-cov`/`httpx` on
-  top - only needed if you're going to **run the tests or lint** (see
+- `pip install -e ".[dev]"` - adds the test and quality tools (`pytest`, `pytest-cov`,
+  `httpx`, `ruff`, `basedpyright`, `pylint`, `radon`, `vulture`) on top - only needed
+  if you're going to **run the tests or lint** (see
   [Running the tests](#running-the-tests)). Skip it if you just want to play.
 
 ## Windows
@@ -138,10 +139,15 @@ pytest
 Tests run against a tiny synthetic word list (`tests/data/mini.txt`) and never
 touch the real `data/` folder or its precomputed sidecar files.
 
-Ruff (lint) can be run with:
+The quality checks, all configured in `pyproject.toml`:
 
 ```bash
 ruff check .
+ruff format --check .   # drop --check to reformat
+basedpyright
+pylint autoWordle tests scripts
+radon cc -s -n C autoWordle scripts   # prints any function above grade B
+vulture --min-confidence 80 --ignore-names cls autoWordle scripts   # below 80%: framework-used names
 ```
 
 ## Regenerating solver data for a new language/word length

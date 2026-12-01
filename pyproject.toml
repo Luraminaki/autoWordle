@@ -22,41 +22,80 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "ruff",
-    "pytest",
+    "ruff>=0.8",
+    "basedpyright>=1.40",
+    "pytest>=8.0",
     "pytest-cov",
     "httpx",
+    "pylint>=3.3",
+    "radon>=6",
+    "vulture>=2.14",
 ]
 
 [tool.setuptools]
 packages = ["autoWordle", "autoWordle.app", "autoWordle.modules", "autoWordle.webapp"]
 
 [tool.basedpyright]
+include = ["autoWordle", "tests", "scripts"]
 venvPath = "."
 venv = ".venv"
+pythonVersion = "3.12"
+typeCheckingMode = "recommended"
+# Library typing gaps, not project code (same choice as pyBones and pySET).
+reportAny = "none"
+reportExplicitAny = "none"
+reportMissingTypeArgument = "none"
+reportUnknownArgumentType = "none"
+reportUnknownMemberType = "none"
+reportUnknownParameterType = "none"
+reportUnknownVariableType = "none"
+# Same family, from test lambdas given to `monkeypatch.setattr` (typed `Any`).
+reportUnknownLambdaType = "none"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ruff]
-line-length = 150
+line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "D", "N", "B", "SIM", "RUF"]
+select = [
+    "E", "F", "W", "I", "UP", "B", "PL", "N", "SIM", "RUF", "D", "PERF", "C4", "RET",
+    "TC",       # type-only imports under `if TYPE_CHECKING:`
+]
 ignore = [
     "D203",   # one-blank-line-before-class: conflicts with D211 (we use D211)
-    "D212",   # multi-line-summary-first-line: conflicts with D213 (we use D213)
+    "D213",   # multi-line-summary-second-line: conflicts with D212 (summary on the first line)
     "N818",   # exception name suffix: `GameSessionNotAllowedError` already fits, but don't force it repo-wide
     "N999",   # `autoWordle` is a deliberate, explicitly-chosen mixed-case package name
 ]
 
+[tool.ruff.lint.flake8-type-checking]
+quote-annotations = true
+strict = true
+runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D100", "D103"]  # test modules/functions: names are the documentation
-"scripts/*" = ["D100", "D103", "T201"]
+# Expected values in assertions are literals by nature.
+"tests/*" = ["PLR2004"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
 [tool.ruff.lint.isort]
 known-first-party = ["autoWordle"]
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint.similarities]
+min-similarity-lines = 8
+
+[tool.pylint."messages control"]
+disable = [
+    # Flags dataclasses and test fakes: data holders by design.
+    "too-few-public-methods",
+    # `assert x == []` makes pytest print the unexpected items; `assert not x` doesn't.
+    "use-implicit-booleaness-not-comparison",
+]
