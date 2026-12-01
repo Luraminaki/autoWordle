@@ -9,10 +9,37 @@ models (`AppConfig`, `AppSources`, `GameSessionMeta`, `GuessStats`, ...) that
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import enum
+
 from pydantic import BaseModel, Field
 
 from autoWordle.app.schemas import AppSourcesClientView, GameSessionMeta, GuessStats
 from autoWordle.modules import statics
+
+# Upper bound on a session's `max_tries`: every guess is stored with the
+# session and drawn as a board row by the frontend.
+MAX_TRIES_LIMIT = 50
+# Longest language stem accepted (a word list's file name, e.g. `wordle`).
+MAX_LANG_LENGTH = 64
+# A guess pattern: one feedback emoji per letter, nothing else.
+_PATTERN_REGEX = f"^[{statics.PATTERN_EMOJI}]+$"
+
+
+class ErrorCode(enum.StrEnum):
+    """Machine-readable `error` values of a failed (`status == ERROR`) response."""
+
+    # The session doesn't exist (never did, expired, deleted or evicted).
+    SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
+    # Another request changed the session between this one's load and save.
+    SESSION_CONFLICT = "SESSION_CONFLICT"
+    # The word length is outside the configured `min_word_length`..`max_word_length`.
+    WORD_LENGTH_OUT_OF_RANGE = "WORD_LENGTH_OUT_OF_RANGE"
+    # A guess or pattern doesn't have the session's word length.
+    INVALID_LENGTH = "INVALID_LENGTH"
+    INVALID_WORD = "INVALID_WORD"
+    NO_TRIES_REMAINING = "NO_TRIES_REMAINING"
+    # Anything unexpected - the details are only in the server log.
+    INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
 class StatusResponse(BaseModel):
@@ -43,9 +70,9 @@ class AppSourcesResponse(StatusResponse):
 class CreateGameSessionRequest(BaseModel):
     """Request body for `POST /create_game_session`."""
 
-    lang: str
+    lang: str = Field(min_length=1, max_length=MAX_LANG_LENGTH)
     word_length: int = Field(gt=0)
-    max_tries: int = Field(gt=0, default=6)
+    max_tries: int = Field(gt=0, le=MAX_TRIES_LIMIT, default=6)
     game_mode: statics.GameMode = statics.GameMode.GAME_MODE_PLAY
 
 
@@ -60,7 +87,7 @@ class ResetGameSessionRequest(BaseModel):
 
     session_uuid: str
     game_mode: statics.GameMode = statics.GameMode.GAME_MODE_PLAY
-    max_tries: int = Field(gt=0, default=6)
+    max_tries: int = Field(gt=0, le=MAX_TRIES_LIMIT, default=6)
 
 
 class ResetGameSessionResponse(StatusResponse):
@@ -111,8 +138,10 @@ class GuessStatsRequest(BaseModel):
     """Request body for `POST /get_guess_stats`."""
 
     session_uuid: str
-    word: str
-    pattern: str
+    word: str = Field(min_length=1, max_length=statics.MAX_SUPPORTED_WORD_LENGTH)
+    pattern: str = Field(
+        min_length=1, max_length=statics.MAX_SUPPORTED_WORD_LENGTH, pattern=_PATTERN_REGEX
+    )
 
 
 class GuessStatsResponse(StatusResponse):
@@ -131,7 +160,7 @@ class SubmitGuessRequest(BaseModel):
     """Request body for `POST /submit_guess`."""
 
     session_uuid: str
-    word: str
+    word: str = Field(min_length=1, max_length=statics.MAX_SUPPORTED_WORD_LENGTH)
 
 
 class SubmitGuessResponse(StatusResponse):
@@ -143,7 +172,7 @@ class SubmitGuessResponse(StatusResponse):
 class PrecomputeRequest(BaseModel):
     """Request body for `POST /precompute`."""
 
-    lang: str
+    lang: str = Field(min_length=1, max_length=MAX_LANG_LENGTH)
     word_length: int = Field(gt=0)
 
 

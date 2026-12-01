@@ -1,42 +1,44 @@
 #!/usr/bin/env python3
 """FastAPI routes for the autoWordle solver/game API.
 
+Routes are plain `def` functions, which FastAPI runs in its thread pool, so a
+slow solver call never blocks the event loop; everything they share (the
+stores, the rate limiters, `APP_SOURCES`) is thread-safe. The precompute
+routes live in `precompute_views`, on top of this module's shared state.
+Expected failures come back as a 200 response
+with `status == ERROR` and an `api_schemas.ErrorCode`; anything unexpected is
+left to the application's single top-level exception handler (see `main`).
+
 @author: Luraminaki
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-import asyncio
-import json
 import logging
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+# FastAPI resolves `Request` annotations at runtime to inject the request, so
+# it can't move under TYPE_CHECKING.
+from fastapi import APIRouter, Depends, HTTPException, Request  # noqa: TC002  # see above
 
-from autoWordle.app import models, paths, precompute_store, rate_limiter, session_store
+from autoWordle.app import (
+    models,
+    paths,
+    precompute_store,
+    rate_limiter,
+    session_store,
+    sources,
+)
 from autoWordle.modules import statics
 from autoWordle.webapp import api_schemas
 
 logger = logging.getLogger(__name__)
 
-# Client-facing message for any *unexpected* exception - the real exception
-# (type, message, args, which can include internal file paths or other
-# implementation detail) is logged server-side via `logger.exception` instead
-# of being handed to the caller, unlike the specific, safe-to-expose error
-# strings used elsewhere in this module (e.g. `'INVALID_WORD ...'`).
-_INTERNAL_ERROR = "INTERNAL_ERROR"
-
-APP_SOURCES = models.init_app_sources()
+APP_SOURCES = sources.init_app_sources()
 SESSION_STORE = session_store.SessionStore(
     paths.get_app_root() / APP_SOURCES.config.data_folder / "sessions.sqlite", APP_SOURCES
 )
 PRECOMPUTE_STORE = precompute_store.PrecomputeJobStore(
     paths.get_app_root() / APP_SOURCES.config.data_folder / "precompute_jobs.sqlite"
 )
-
-# Server-side poll interval for the SSE progress stream below - the client
-# never polls (a single long-lived EventSource connection), this is only how
-# often the generator re-reads the shared, multi-worker-safe job store.
-_PROGRESS_POLL_INTERVAL_SECONDS = 1.0
 
 DEFAULT_RATE_LIMITER = rate_limiter.RateLimiter(
     limit=APP_SOURCES.config.default_rate_limit_per_minute, window_seconds=60.0
@@ -47,13 +49,34 @@ PRECOMPUTE_RATE_LIMITER = rate_limiter.RateLimiter(
 
 
 def _client_key(request: Request) -> str:
-    # Not `X-Forwarded-For`-aware: trusting that header without a declared
-    # trusted-proxy configuration would let a client spoof its own rate-limit
-    # key. Fine for this project's direct-exposure deployment model.
+    """Identify the caller for rate limiting.
+
+    Reads the proxy-set header named by `client_ip_header` when configured and
+    present (see `schemas.AppConfig`), never a client-controlled
+    `X-Forwarded-For` entry; falls back to the TCP peer address.
+
+    Args:
+        request (Request): The incoming request.
+
+    Returns:
+        str: The client's address, or `"unknown"` if there is none.
+    """
+    header = APP_SOURCES.config.client_ip_header
+    if header and (client_ip := request.headers.get(header)):
+        return client_ip
     return request.client.host if request.client else "unknown"
 
 
 def _rate_limit(request: Request, limiter: rate_limiter.RateLimiter) -> None:
+    """Refuse the request with a 429 once its client is over `limiter`'s budget.
+
+    Args:
+        request (Request): The incoming request.
+        limiter (rate_limiter.RateLimiter): The budget to charge.
+
+    Raises:
+        HTTPException: 429, when the client is over the limit.
+    """
     if not limiter.allow(_client_key(request)):
         raise HTTPException(
             status_code=429, detail="Too many requests - please slow down and try again shortly."
@@ -61,411 +84,301 @@ def _rate_limit(request: Request, limiter: rate_limiter.RateLimiter) -> None:
 
 
 def rate_limit_default(request: Request) -> None:
-    """Router-wide default rate limit dependency."""
+    """Router-wide default rate limit dependency.
+
+    Args:
+        request (Request): The incoming request.
+    """
     _rate_limit(request, DEFAULT_RATE_LIMITER)
 
 
 def rate_limit_precompute(request: Request) -> None:
-    """Stricter rate limit dependency for the expensive `/precompute` route."""
+    """Stricter rate limit dependency for the expensive `/precompute` route.
+
+    Args:
+        request (Request): The incoming request.
+    """
     _rate_limit(request, PRECOMPUTE_RATE_LIMITER)
 
 
 route = APIRouter(prefix="/api/app", tags=["API"], dependencies=[Depends(rate_limit_default)])
 
 
+def error_response[R: api_schemas.StatusResponse](response_type: type[R], error: str) -> R:
+    """Build a failed response of `response_type`.
+
+    Args:
+        response_type (type[R]): The route's response model.
+        error (str): An `api_schemas.ErrorCode`, or a safe-to-show message.
+
+    Returns:
+        R: The response, with `status == ERROR`.
+    """
+    return response_type(status=statics.StatusFunction.ERROR, error=error)
+
+
+def _load_session(session_uuid: str) -> models.GameSession | None:
+    """Load a session, logging (as routine, not as an error) when it doesn't exist.
+
+    Args:
+        session_uuid (str): Session to load.
+
+    Returns:
+        models.GameSession | None: The session, or `None` if it is unknown,
+        expired, deleted or evicted.
+    """
+    session = SESSION_STORE.load(session_uuid)
+    if session is None:
+        logger.info("Session %s not found", models.redact_uuid(session_uuid))
+    return session
+
+
+def word_length_allowed(word_length: int) -> bool:
+    """Tell whether `word_length` is within the configured range, logging a refusal.
+
+    Args:
+        word_length (int): Requested word length.
+
+    Returns:
+        bool: `True` if allowed.
+    """
+    if APP_SOURCES.config.allows(word_length):
+        return True
+    logger.info("Refused out-of-range word length %d", word_length)
+    return False
+
+
 @route.get("/version")
-async def get_version() -> api_schemas.VersionResponse:
-    """Report the running application version."""
+def get_version() -> api_schemas.VersionResponse:
+    """Report the running application version.
+
+    Returns:
+        api_schemas.VersionResponse: The installed package version.
+    """
     return api_schemas.VersionResponse(
         status=statics.StatusFunction.SUCCESS, version=paths.get_app_version()
     )
 
 
 @route.get("/get_active_games")
-async def get_active_games() -> api_schemas.ActiveGamesResponse:
-    """Garbage-collect expired sessions and report how many are still active."""
-    try:
-        _ = SESSION_STORE.delete_expired(APP_SOURCES.config.session_ttl_seconds)
-        active_games = SESSION_STORE.count()
+def get_active_games() -> api_schemas.ActiveGamesResponse:
+    """Garbage-collect expired sessions and report how many are still active.
 
-    except Exception:
-        logger.exception("Failed to get active games")
-        return api_schemas.ActiveGamesResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
+    Returns:
+        api_schemas.ActiveGamesResponse: The number of stored sessions.
+    """
+    _ = SESSION_STORE.delete_expired(APP_SOURCES.config.session_ttl_seconds)
     return api_schemas.ActiveGamesResponse(
-        status=statics.StatusFunction.SUCCESS, active_games=active_games
+        status=statics.StatusFunction.SUCCESS, active_games=SESSION_STORE.count()
     )
 
 
 @route.get("/get_app_sources")
-async def get_app_sources() -> api_schemas.AppSourcesResponse:
-    """Report available languages/word lengths and their solver capabilities."""
-    try:
-        # Builds the client view from the already-loaded APP_SOURCES instead
-        # of re-scanning the data folder and re-parsing every language's word
-        # list from scratch (what a fresh init_app_sources(client=True) call
-        # would do) - see models.build_client_view.
-        client_sources = models.build_client_view(APP_SOURCES)
+def get_app_sources() -> api_schemas.AppSourcesResponse:
+    """Report available languages/word lengths and their solver capabilities.
 
-    except Exception:
-        logger.exception("Failed to get app sources")
-        return api_schemas.AppSourcesResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
+    Builds the client view from the already-loaded `APP_SOURCES` instead of
+    re-scanning the data folder (see `sources.build_client_view`).
 
+    Returns:
+        api_schemas.AppSourcesResponse: The client-safe view of the sources.
+    """
     return api_schemas.AppSourcesResponse(
-        status=statics.StatusFunction.SUCCESS, app_sources=client_sources
+        status=statics.StatusFunction.SUCCESS,
+        app_sources=sources.build_client_view(APP_SOURCES),
     )
 
 
 @route.post("/create_game_session")
-async def create_game_session(
+def create_game_session(
     request: api_schemas.CreateGameSessionRequest,
 ) -> api_schemas.CreateGameSessionResponse:
-    """Create a new game session."""
+    """Create a new game session, evicting the least recently active one if the store is full.
+
+    Args:
+        request (api_schemas.CreateGameSessionRequest): Language, length, mode and tries.
+
+    Returns:
+        api_schemas.CreateGameSessionResponse: The new session's UUID, or the refusal.
+    """
+    response_type = api_schemas.CreateGameSessionResponse
+    if not word_length_allowed(request.word_length):
+        return error_response(response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
+
+    # Purge expired sessions first, so an eviction only ever hits a live
+    # session when the store is genuinely full of them.
+    _ = SESSION_STORE.delete_expired(APP_SOURCES.config.session_ttl_seconds)
+
+    lang = request.lang.lower()
+    # Refreshes the launcher if another worker built its solver data since
+    # APP_SOURCES was loaded - see sources.refresh_lang_launcher_if_stale.
+    lang_launcher = sources.refresh_lang_launcher_if_stale(APP_SOURCES, lang, request.word_length)
     try:
-        # Purge expired sessions before counting, same as get_active_games -
-        # without this, the cap is checked against whatever's in the table
-        # regardless of staleness, so it only reflects genuinely live sessions
-        # by accident (only if some other client happened to call
-        # get_active_games recently). Making this call self-sufficient means
-        # the cap is correct no matter what any other endpoint was called.
-        _ = SESSION_STORE.delete_expired(APP_SOURCES.config.session_ttl_seconds)
-
-        lang = request.lang.lower()
-        # Checks (and refreshes, if another worker finished this build since
-        # APP_SOURCES was last touched) the live state instead of reading
-        # APP_SOURCES.langs[...] directly - see models.refresh_lang_launcher_if_stale.
-        lang_launcher = models.refresh_lang_launcher_if_stale(
-            APP_SOURCES, lang, request.word_length
-        )
-
         session = models.create_game_session(
             lang, request.word_length, lang_launcher, request.game_mode, request.max_tries
         )
-
-        # Count-and-insert happens atomically inside save_if_under_limit -
-        # a separate count() check followed by save() would be a
-        # check-then-act race letting concurrent requests exceed the cap.
-        if not SESSION_STORE.save_if_under_limit(session, APP_SOURCES.config.max_sessions):
-            return api_schemas.CreateGameSessionResponse(
-                status=statics.StatusFunction.ERROR, error="MAX_SESSIONS limit reached"
-            )
-
     except models.GameSessionNotAllowedError as err:
-        return api_schemas.CreateGameSessionResponse(
-            status=statics.StatusFunction.ERROR, error=str(err)
-        )
+        return error_response(response_type, str(err))
 
-    except Exception:
-        logger.exception("Failed to create game session")
-        return api_schemas.CreateGameSessionResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.CreateGameSessionResponse(
+    _ = SESSION_STORE.insert(session, APP_SOURCES.config.max_sessions)
+    return response_type(
         status=statics.StatusFunction.SUCCESS, session_uuid=session.meta.session_uuid
     )
 
 
 @route.post("/reset_game_session")
-async def reset_game_session(
+def reset_game_session(
     request: api_schemas.ResetGameSessionRequest,
 ) -> api_schemas.ResetGameSessionResponse:
-    """Reset an existing game session to a fresh state."""
+    """Reset an existing game session to a fresh state.
+
+    Args:
+        request (api_schemas.ResetGameSessionRequest): Session, new mode and tries.
+
+    Returns:
+        api_schemas.ResetGameSessionResponse: The reset session's stats, or the refusal.
+    """
+    response_type = api_schemas.ResetGameSessionResponse
+    if (session := _load_session(request.session_uuid)) is None:
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+    if not word_length_allowed(session.meta.word_length):
+        return error_response(response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
+
     try:
-        session = SESSION_STORE.load(request.session_uuid)
-        if session is None:
-            raise KeyError(request.session_uuid)
-
         models.reset_game_session(session, request.game_mode, request.max_tries)
-        SESSION_STORE.save(session)
+    except models.GameSessionNotAllowedError as err:
+        return error_response(response_type, str(err))
 
-    except Exception:
-        logger.exception("Failed to reset game session")
-        return api_schemas.ResetGameSessionResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.ResetGameSessionResponse(
-        status=statics.StatusFunction.SUCCESS, session_stats=session.meta
-    )
+    if not SESSION_STORE.save(session):
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
+    return response_type(status=statics.StatusFunction.SUCCESS, session_stats=session.meta)
 
 
 @route.post("/delete_game_session")
-async def delete_game_session(
+def delete_game_session(
     request: api_schemas.DeleteGameSessionRequest,
 ) -> api_schemas.StatusResponse:
-    """Delete a game session."""
-    try:
-        SESSION_STORE.delete(request.session_uuid)
+    """Delete a game session (a no-op if it doesn't exist).
 
-    except Exception:
-        logger.exception("Failed to delete game session")
-        return api_schemas.StatusResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
+    Args:
+        request (api_schemas.DeleteGameSessionRequest): Session to delete.
 
+    Returns:
+        api_schemas.StatusResponse: Always a success.
+    """
+    SESSION_STORE.delete(request.session_uuid)
     return api_schemas.StatusResponse(status=statics.StatusFunction.SUCCESS)
 
 
 @route.post("/get_game_session_stats")
-async def get_game_session_stats(
+def get_game_session_stats(
     request: api_schemas.GameSessionStatsRequest,
 ) -> api_schemas.GameSessionStatsResponse:
-    """Report a session's current metadata (mode, tries, guesses, patterns, timestamps)."""
-    try:
-        session = SESSION_STORE.load(request.session_uuid)
-        if session is None:
-            raise KeyError(request.session_uuid)
+    """Report a session's current metadata (mode, tries, guesses, patterns, timestamps).
 
-        stats = models.get_game_session_stats(session)
+    Args:
+        request (api_schemas.GameSessionStatsRequest): Session to inspect.
 
-    except Exception:
-        logger.exception("Failed to get game session stats")
-        return api_schemas.GameSessionStatsResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.GameSessionStatsResponse(
-        status=statics.StatusFunction.SUCCESS, session_stats=stats
+    Returns:
+        api_schemas.GameSessionStatsResponse: The session's metadata, or the refusal.
+    """
+    response_type = api_schemas.GameSessionStatsResponse
+    if (session := _load_session(request.session_uuid)) is None:
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+    return response_type(
+        status=statics.StatusFunction.SUCCESS,
+        session_stats=models.get_game_session_stats(session),
     )
 
 
 @route.post("/get_word_to_guess")
-async def get_word_to_guess(
+def get_word_to_guess(
     request: api_schemas.WordToGuessRequest,
 ) -> api_schemas.WordToGuessResponse:
-    """Reveal the word to guess for a session (solve/assisted modes)."""
-    try:
-        session = SESSION_STORE.load(request.session_uuid)
-        if session is None:
-            raise KeyError(request.session_uuid)
+    """Reveal the word to guess for a session, whatever its mode (an accepted debug cheat).
 
-        word = models.get_word_to_guess(session)
+    Args:
+        request (api_schemas.WordToGuessRequest): Session to inspect.
 
-    except Exception:
-        logger.exception("Failed to get word to guess")
-        return api_schemas.WordToGuessResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.WordToGuessResponse(status=statics.StatusFunction.SUCCESS, word=word)
-
-
-@route.post("/get_guess_stats")
-async def get_guess_stats(request: api_schemas.GuessStatsRequest) -> api_schemas.GuessStatsResponse:
-    """Compute elimination/solver statistics for a guess and its resulting pattern."""
-    try:
-        session = SESSION_STORE.load(request.session_uuid)
-        if session is None:
-            raise KeyError(request.session_uuid)
-
-        stats = models.get_guess_stats(session, request.word, request.pattern)
-        SESSION_STORE.save(session)
-
-    except Exception:
-        logger.exception("Failed to get guess stats")
-        return api_schemas.GuessStatsResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.GuessStatsResponse(status=statics.StatusFunction.SUCCESS, guess_stats=stats)
-
-
-@route.post("/get_initial_hints")
-async def get_initial_hints(
-    request: api_schemas.InitialHintsRequest,
-) -> api_schemas.GuessStatsResponse:
-    """Report solver hints for the state before any guess has been made (Assisted mode)."""
-    try:
-        session = SESSION_STORE.load(request.session_uuid)
-        if session is None:
-            raise KeyError(request.session_uuid)
-
-        stats = models.get_initial_hints(session)
-
-    except Exception:
-        logger.exception("Failed to get initial hints")
-        return api_schemas.GuessStatsResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.GuessStatsResponse(status=statics.StatusFunction.SUCCESS, guess_stats=stats)
-
-
-@route.post("/submit_guess")
-async def submit_guess(request: api_schemas.SubmitGuessRequest) -> api_schemas.SubmitGuessResponse:
-    """Submit a guess against a session's hidden word."""
-    try:
-        session = SESSION_STORE.load(request.session_uuid)
-        if session is None:
-            raise KeyError(request.session_uuid)
-
-        if (pattern := models.submit_guess(session, request.word)) is None:
-            return api_schemas.SubmitGuessResponse(
-                status=statics.StatusFunction.ERROR, error=f"INVALID_WORD {request.word}"
-            )
-
-        SESSION_STORE.save(session)
-
-    except models.NoTriesRemainingError:
-        return api_schemas.SubmitGuessResponse(
-            status=statics.StatusFunction.ERROR, error="NO_TRIES_REMAINING"
-        )
-
-    except Exception:
-        logger.exception("Failed to submit guess")
-        return api_schemas.SubmitGuessResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.SubmitGuessResponse(status=statics.StatusFunction.SUCCESS, pattern=pattern)
-
-
-@route.post("/precompute", dependencies=[Depends(rate_limit_precompute)])
-async def precompute(
-    request: api_schemas.PrecomputeRequest, background_tasks: BackgroundTasks
-) -> api_schemas.PrecomputeResponse:
-    """Trigger (or join) an exhaustive-data build for a language/word length.
-
-    Returns immediately - `should_start` in the underlying job-store result
-    decides whether *this* request is the one that actually schedules the
-    (potentially multi-minute) build as a background task; a duplicate
-    request for the same, already-running/queued combination just reports
-    its current status instead of starting a second one.
+    Returns:
+        api_schemas.WordToGuessResponse: The hidden word, or the refusal.
     """
-    try:
-        # Purge finished job rows before doing anything else, same lazy-purge
-        # pattern as create_game_session's SESSION_STORE.delete_expired call -
-        # otherwise DONE/FAILED rows accumulate in precompute_jobs.sqlite forever.
-        _ = PRECOMPUTE_STORE.prune_finished(precompute_store.FINISHED_RETENTION_SECONDS)
-
-        # A crashed worker never marks its own job failed - opportunistically
-        # detect and reclaim that here too (not just from the SSE loop below),
-        # so a queue stuck behind a dead worker gets a chance to recover even
-        # if nobody has an active /precompute_progress connection open.
-        promoted = PRECOMPUTE_STORE.reclaim_stale_running()
-        if promoted is not None:
-            background_tasks.add_task(
-                models.run_precompute_job, APP_SOURCES, PRECOMPUTE_STORE, *promoted
-            )
-
-        lang = request.lang.lower()
-        result = models.request_precompute(APP_SOURCES, PRECOMPUTE_STORE, lang, request.word_length)
-
-        if result.should_start:
-            background_tasks.add_task(
-                models.run_precompute_job, APP_SOURCES, PRECOMPUTE_STORE, lang, request.word_length
-            )
-
-    except models.PrecomputeNotAllowedError as err:
-        return api_schemas.PrecomputeResponse(status=statics.StatusFunction.ERROR, error=str(err))
-
-    except Exception:
-        logger.exception("Failed to request precompute")
-        return api_schemas.PrecomputeResponse(
-            status=statics.StatusFunction.ERROR, error=_INTERNAL_ERROR
-        )
-
-    return api_schemas.PrecomputeResponse(
-        status=statics.StatusFunction.SUCCESS,
-        job_status=result.status,
-        queue_position=result.position,
+    response_type = api_schemas.WordToGuessResponse
+    if (session := _load_session(request.session_uuid)) is None:
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+    return response_type(
+        status=statics.StatusFunction.SUCCESS, word=models.get_word_to_guess(session)
     )
 
 
-def _precompute_progress_payload(job: precompute_store.PrecomputeJobStatus) -> dict:
-    """Build one SSE payload for a job's current status.
-
-    Split out from the generator below so it's a plain function a test can
-    call directly with a synthetic `job`, instead of only being reachable by
-    fully draining a live SSE stream - which, for a job that's QUEUED and
-    never resolves, never terminates.
+@route.post("/get_guess_stats")
+def get_guess_stats(request: api_schemas.GuessStatsRequest) -> api_schemas.GuessStatsResponse:
+    """Compute elimination/solver statistics for a guess and its resulting pattern.
 
     Args:
-        job (precompute_store.PrecomputeJobStatus): The job to describe.
+        request (api_schemas.GuessStatsRequest): Session, guess and its emoji pattern.
 
     Returns:
-        dict: JSON-serializable payload for this job's SSE event.
+        api_schemas.GuessStatsResponse: The statistics (`None` when the guess or
+        pattern leaves no candidate, or in PLAY mode), or the refusal.
     """
-    payload = {
-        "status": job.status.value,
-        "fraction_done": job.fraction_done,
-        "eta_seconds": job.eta_seconds,
-        "position": job.position,
-        "error": job.error,
-    }
+    response_type = api_schemas.GuessStatsResponse
+    if (session := _load_session(request.session_uuid)) is None:
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+    word_length = session.meta.word_length
+    if len(request.word) != word_length or len(request.pattern) != word_length:
+        return error_response(response_type, api_schemas.ErrorCode.INVALID_LENGTH)
 
-    # A queued job's own fraction_done/eta_seconds are meaningless
-    # placeholders (nothing updates them until it starts running) - surface
-    # whichever job *is* currently running instead, so a queued caller sees
-    # real, live progress rather than a static screen indistinguishable from
-    # a hang.
-    if job.status == statics.PrecomputeStatus.QUEUED:
-        running = PRECOMPUTE_STORE.get_running_job()
-        payload["current_job"] = (
-            {
-                "lang": running.lang,
-                "word_length": running.word_length,
-                "fraction_done": running.fraction_done,
-                "eta_seconds": running.eta_seconds,
-            }
-            if running
-            else None
-        )
-
-    return payload
+    stats = models.get_guess_stats(session, request.word, request.pattern)
+    # No statistics means nothing was changed: there is nothing to save.
+    if stats is not None and not SESSION_STORE.save(session):
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
+    return response_type(status=statics.StatusFunction.SUCCESS, guess_stats=stats)
 
 
-@route.get("/precompute_progress")
-async def precompute_progress(lang: str, word_length: int) -> StreamingResponse:
-    """Stream live progress for a precompute job via Server-Sent Events until it finishes.
+@route.post("/get_initial_hints")
+def get_initial_hints(
+    request: api_schemas.InitialHintsRequest,
+) -> api_schemas.GuessStatsResponse:
+    """Report solver hints for the state before any guess has been made (Assisted mode).
 
-    The client holds a single `EventSource` connection and never polls;
-    the polling happens server-side against the shared, multi-worker-safe
-    `PRECOMPUTE_STORE` (see its module docstring) to feed this stream.
+    Args:
+        request (api_schemas.InitialHintsRequest): Session to inspect.
+
+    Returns:
+        api_schemas.GuessStatsResponse: The hints (`None` outside Assisted mode), or the refusal.
     """
-    lang_lower = lang.lower()
-
-    async def event_stream():
-        try:
-            while True:
-                # See PrecomputeJobStore.reclaim_stale_running's docstring -
-                # this store can detect a crashed worker's abandoned job but
-                # can't run anything itself, so any open SSE connection
-                # (watching any job, not necessarily the stale one) is what
-                # actually restarts a queue stuck behind it.
-                promoted = PRECOMPUTE_STORE.reclaim_stale_running()
-                if promoted is not None:
-                    asyncio.get_running_loop().run_in_executor(
-                        None, models.run_precompute_job, APP_SOURCES, PRECOMPUTE_STORE, *promoted
-                    )
-
-                job = PRECOMPUTE_STORE.get_status(lang_lower, word_length)
-
-                if job is None:
-                    yield f"data: {json.dumps({'status': 'not_found'})}\n\n"
-                    return
-
-                yield f"data: {json.dumps(_precompute_progress_payload(job))}\n\n"
-
-                if job.status in (statics.PrecomputeStatus.DONE, statics.PrecomputeStatus.FAILED):
-                    return
-
-                await asyncio.sleep(_PROGRESS_POLL_INTERVAL_SECONDS)
-
-        except Exception:
-            # Every other route in this module wraps its body the same way -
-            # log the real exception server-side and hand the client a safe,
-            # documented shape instead of just letting the stream die with no
-            # explanation.
-            logger.exception("Precompute progress stream failed for %s/%d", lang_lower, word_length)
-            yield f"data: {json.dumps({'status': 'error', 'error': _INTERNAL_ERROR})}\n\n"
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    response_type = api_schemas.GuessStatsResponse
+    if (session := _load_session(request.session_uuid)) is None:
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+    return response_type(
+        status=statics.StatusFunction.SUCCESS, guess_stats=models.get_initial_hints(session)
+    )
 
 
-# fastapi dev autoWordle/main.py
+@route.post("/submit_guess")
+def submit_guess(request: api_schemas.SubmitGuessRequest) -> api_schemas.SubmitGuessResponse:
+    """Submit a guess against a session's hidden word.
+
+    Args:
+        request (api_schemas.SubmitGuessRequest): Session and guessed word.
+
+    Returns:
+        api_schemas.SubmitGuessResponse: The resulting emoji pattern, or the refusal.
+    """
+    response_type = api_schemas.SubmitGuessResponse
+    if (session := _load_session(request.session_uuid)) is None:
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+
+    try:
+        pattern = models.submit_guess(session, request.word)
+    except models.NoTriesRemainingError:
+        return error_response(response_type, api_schemas.ErrorCode.NO_TRIES_REMAINING)
+    except models.GameSessionNotAllowedError as err:
+        return error_response(response_type, str(err))
+
+    if pattern is None:
+        return error_response(response_type, f"{api_schemas.ErrorCode.INVALID_WORD} {request.word}")
+    if not SESSION_STORE.save(session):
+        return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
+    return response_type(status=statics.StatusFunction.SUCCESS, pattern=pattern)

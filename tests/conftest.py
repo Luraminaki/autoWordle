@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Shared pytest fixtures: a tiny synthetic app root/word list, and a test API client."""
 
-# ===================================================================================================
+# ==================================================================================================
 import json
 import pathlib
 import shutil
 
 import pytest
+from fastapi.testclient import TestClient
 
-# ===================================================================================================
+from autoWordle.app import paths, precompute_store, rate_limiter, session_store, sources
+
+# ==================================================================================================
 
 MINI_WORDS_FILE = pathlib.Path(__file__).parent / "data" / "mini.txt"
 
@@ -19,8 +22,8 @@ def mini_words_file() -> pathlib.Path:
     return MINI_WORDS_FILE
 
 
-@pytest.fixture
-def test_app_root(tmp_path: pathlib.Path) -> pathlib.Path:
+@pytest.fixture(name="test_app_root")
+def test_app_root_fixture(tmp_path: pathlib.Path) -> pathlib.Path:
     """A throwaway app root (config.json + data/) pointed at the mini word list.
 
     Never touches the real `data/` folder or its multi-hundred-MB precomputed
@@ -44,7 +47,7 @@ def test_app_root(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 @pytest.fixture
-def client(test_app_root: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+def client(test_app_root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> "TestClient":
     """A `TestClient` for the app, wired to `test_app_root` instead of the real repo data.
 
     `webapp.api_views` builds its module-level `APP_SOURCES`/`SESSION_STORE`/
@@ -57,14 +60,19 @@ def client(test_app_root: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     `AUTOWORDLE_APP_ROOT` is also set so routes that rebuild sources on
     every call (`/get_app_sources`) resolve to `test_app_root` too.
     """
-    from fastapi.testclient import TestClient
+    # Set before importing `main`: its import-time app setup then reads this
+    # test root's config and words instead of the repository's, and its log
+    # file (relative to the working directory) lands here, not in the repo.
+    monkeypatch.setenv(paths.APP_ROOT_ENV_VAR, str(test_app_root))
+    monkeypatch.chdir(test_app_root)
 
-    from autoWordle.app import models, precompute_store, rate_limiter, session_store
-    from autoWordle.main import app
-    from autoWordle.webapp import api_views
+    # Imported here, after the two lines above, on purpose (see their comment).
+    from autoWordle.main import app  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+    from autoWordle.webapp import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+        api_views,
+    )
 
-    monkeypatch.setenv("AUTOWORDLE_APP_ROOT", str(test_app_root))
-    test_app_sources = models.init_app_sources(app_root=test_app_root)
+    test_app_sources = sources.init_app_sources(app_root=test_app_root)
     monkeypatch.setattr(api_views, "APP_SOURCES", test_app_sources)
     monkeypatch.setattr(
         api_views,

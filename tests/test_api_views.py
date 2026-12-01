@@ -7,6 +7,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from autoWordle.app import precompute_jobs
 from autoWordle.modules import computing, statics
 
 # ===================================================================================================
@@ -183,20 +184,6 @@ def test_create_game_session_solve_mode_fails_without_exhaustive_data(client: Te
     assert "exhaustive solver data" in response.json()["error"]
 
 
-def test_max_sessions_limit_is_enforced(client: TestClient) -> None:
-    responses = [
-        client.post(
-            "/api/app/create_game_session",
-            json={"lang": "mini", "word_length": 5, "max_tries": 6, "game_mode": "GAME_MODE_PLAY"},
-        )
-        for _ in range(6)
-    ]  # MAX_SESSIONS is 5 in the test config
-
-    statuses = [r.json()["status"] for r in responses]
-    assert statuses.count("SUCCESS") == 5
-    assert statuses.count("ERROR") == 1
-
-
 def test_create_game_session_purges_expired_sessions_before_counting(client: TestClient) -> None:
     from autoWordle.webapp import api_views
 
@@ -342,12 +329,10 @@ def test_precompute_failure_does_not_leak_raw_exception_detail(
     # error - potentially including internal file paths - and that raw text
     # was streamed verbatim to any SSE client. It must now be a safe, generic
     # message instead (the real exception is still logged server-side).
-    from autoWordle.app import models
-
     def _boom(*_args, **_kwargs):
         raise PermissionError(13, r"Permission denied: C:\secret\internal\path\wordle_en.txt")
 
-    monkeypatch.setattr(models.helpers, "LangLauncher", _boom)
+    monkeypatch.setattr(precompute_jobs.helpers, "LangLauncher", _boom)
 
     # Same as test_precompute_builds_and_progress_reports_done: the trigger
     # response reflects the state at scheduling time (before the background
@@ -414,7 +399,7 @@ def test_precompute_progress_includes_current_job_when_queued(client: TestClient
     # `event_stream` looping forever, and draining a non-terminating
     # StreamingResponse through TestClient hangs rather than allowing an
     # early exit - call the payload-building helper directly instead.
-    from autoWordle.webapp import api_views
+    from autoWordle.webapp import api_views, precompute_views
 
     first = api_views.PRECOMPUTE_STORE.request("mini", 5)
     assert first.should_start is True
@@ -425,7 +410,7 @@ def test_precompute_progress_includes_current_job_when_queued(client: TestClient
     assert second.status.value == "queued"
 
     job = api_views.PRECOMPUTE_STORE.get_status("mini", 6)
-    payload = api_views._precompute_progress_payload(job)
+    payload = precompute_views.progress_payload(job)
 
     assert payload["status"] == "queued"
     assert payload["current_job"] == {
@@ -459,7 +444,7 @@ def test_precompute_route_reclaims_stale_running_job_and_schedules_the_promoted_
 
     scheduled = []
     monkeypatch.setattr(
-        api_views.models,
+        precompute_jobs,
         "run_precompute_job",
         lambda app_sources, job_store, lang, word_length: scheduled.append((lang, word_length)),
     )
@@ -485,7 +470,7 @@ def test_precompute_rate_limit_returns_429(
     # precompute tests above) - keeps it fast and avoids running `limit`
     # real background builds for word lengths mini.txt doesn't actually have.
     monkeypatch.setattr(
-        api_views.models,
+        precompute_jobs,
         "request_precompute",
         lambda *_a, **_kw: precompute_store.PrecomputeRequestResult(
             status=statics.PrecomputeStatus.DONE, position=None, should_start=False

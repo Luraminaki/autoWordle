@@ -9,33 +9,88 @@ SQLite rather than an in-memory cache only one worker would see.
 
 Every operation is a full read-through/write-through round trip (no
 in-memory caching layer) - deliberately, so a different worker process
-always sees the latest state. Session counts are tiny (`MAX_SESSIONS` is a
-handful by default) and reads/writes happen at most once per guess, so this
-is not a hot path the way `compendium_cache` is.
+always sees the latest state. Session counts are small (`MAX_SESSIONS`) and
+reads/writes happen at most once per guess, so this is not a hot path the way
+`compendium_cache` is.
+
+Each row carries a `version`, bumped by every `save`: a request saves only if
+the row is still at the version it loaded, so two overlapping requests on the
+same session can't both apply their change (the loser gets `False` back).
 
 @author: Luraminaki
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-import _thread
 import dataclasses
 import json
 import logging
-import pathlib
-import sqlite3
 from threading import Lock
+from typing import TYPE_CHECKING, Any
 
-from autoWordle.app import models, schemas
-from autoWordle.modules import computing, helpers, sqlite_utils, word_codec, wordle
+from autoWordle.app import models, schemas, sources
+from autoWordle.modules import computing, sqlite_utils, word_codec, wordle
+
+if TYPE_CHECKING:
+    import _thread
+    import pathlib
+    import sqlite3
 
 logger = logging.getLogger(__name__)
+
+
+_CREATE_TABLE = """
+    CREATE TABLE IF NOT EXISTS sessions (
+        session_uuid TEXT PRIMARY KEY,
+        lang TEXT NOT NULL,
+        word_length INTEGER NOT NULL,
+        game_mode TEXT NOT NULL,
+        max_tries INTEGER NOT NULL,
+        current_tries INTEGER NOT NULL,
+        guesses TEXT NOT NULL,
+        patterns TEXT NOT NULL,
+        created_timestamp INTEGER NOT NULL,
+        last_active_timestamp INTEGER NOT NULL,
+        word INTEGER NOT NULL,
+        pool_words TEXT NOT NULL,
+        information REAL NOT NULL,
+        letter_extractor TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 0
+    )
+"""
+
+_INSERT = """
+    INSERT INTO sessions (session_uuid, lang, word_length, game_mode, max_tries, current_tries,
+                          guesses, patterns, created_timestamp, last_active_timestamp,
+                          word, pool_words, information, letter_extractor, version)
+    VALUES (:session_uuid, :lang, :word_length, :game_mode, :max_tries, :current_tries,
+            :guesses, :patterns, :created_timestamp, :last_active_timestamp,
+            :word, :pool_words, :information, :letter_extractor, :version)
+"""
+
+# Only the row still at the version the caller loaded is updated (see the module docstring).
+_UPDATE = """
+    UPDATE sessions SET game_mode = :game_mode, max_tries = :max_tries,
+        current_tries = :current_tries, guesses = :guesses, patterns = :patterns,
+        last_active_timestamp = :last_active_timestamp, word = :word, pool_words = :pool_words,
+        information = :information, letter_extractor = :letter_extractor,
+        version = version + 1
+    WHERE session_uuid = :session_uuid AND version = :version
+"""
+
+# Least recently active first; rowid breaks ties between equal (whole-second) timestamps.
+_DELETE_LEAST_ACTIVE = """
+    DELETE FROM sessions WHERE session_uuid IN (
+        SELECT session_uuid FROM sessions
+        ORDER BY last_active_timestamp ASC, rowid ASC LIMIT ?
+    )
+"""
 
 
 class SessionStore:
     """A SQLite-backed store of `models.GameSession` objects, keyed by `session_uuid`."""
 
-    def __init__(self, db_path: str | pathlib.Path, app_sources: schemas.AppSources) -> None:
-        """Open (creating if needed) the session database.
+    def __init__(self, db_path: "str | pathlib.Path", app_sources: schemas.AppSources) -> None:
+        """Open (creating or migrating if needed) the session database.
 
         Args:
             db_path (str | pathlib.Path): Path to the SQLite file.
@@ -47,114 +102,98 @@ class SessionStore:
         self.lock: _thread.LockType = Lock()
         self.db: sqlite3.Connection = sqlite_utils.open_connection(str(db_path))
 
-        with self.lock, self.db:
-            _ = self.db.execute("""
-                    CREATE TABLE IF NOT EXISTS sessions (
-                        session_uuid TEXT PRIMARY KEY,
-                        lang TEXT NOT NULL,
-                        word_length INTEGER NOT NULL,
-                        game_mode TEXT NOT NULL,
-                        max_tries INTEGER NOT NULL,
-                        current_tries INTEGER NOT NULL,
-                        guesses TEXT NOT NULL,
-                        patterns TEXT NOT NULL,
-                        created_timestamp INTEGER NOT NULL,
-                        last_active_timestamp INTEGER NOT NULL,
-                        word INTEGER NOT NULL,
-                        pool_words TEXT NOT NULL,
-                        information REAL NOT NULL,
-                        letter_extractor TEXT NOT NULL
-                    )
-                """)
+        with self.lock, sqlite_utils.transaction(self.db):
+            _ = self.db.execute(_CREATE_TABLE)
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(sessions)")}
+            # A database created before the lost-update guard has no `version` column yet.
+            if "version" not in columns:
+                _ = self.db.execute(
+                    "ALTER TABLE sessions ADD COLUMN version INTEGER NOT NULL DEFAULT 0"
+                )
 
-    def _lang_launcher(self, lang: str, word_length: int) -> helpers.LangLauncher | None:
-        """Look up the live `LangLauncher` a stored session belongs to.
+    @staticmethod
+    def _build_row(session: models.GameSession) -> dict[str, Any]:
+        """Build the named SQL parameters for `session` - shared by `insert`/`save`.
 
         Args:
-            lang (str): Language stem (e.g. `"wordle"`).
-            word_length (int): Word length.
+            session (models.GameSession): Session to serialize.
 
         Returns:
-            helpers.LangLauncher | None: The launcher, or `None` if this
-            language/length is no longer available (e.g. config changed
-            since the session was created).
+            dict[str, Any]: One entry per `sessions` column.
         """
-        lang_source = self.app_sources.langs.get(lang)
-        precomputed = lang_source.pre_computed.get(str(word_length)) if lang_source else None
-        return precomputed.lang_launcher if precomputed else None
-
-    def _build_row(self, session: models.GameSession) -> tuple:
-        """Build the SQL row tuple for `session` - shared by `save`/`save_if_under_limit`."""
         game = session.game
         meta = session.meta
 
-        return (
-            meta.session_uuid,
-            meta.lang,
-            meta.word_length,
-            meta.game_mode.value,
-            meta.max_tries,
-            meta.current_tries,
-            json.dumps(meta.guesses),
-            json.dumps(meta.patterns),
-            meta.created_timestamp,
-            meta.last_active_timestamp,
-            word_codec.tord_to_int(game.word),
-            json.dumps([word_codec.tord_to_int(word) for word in game.pool_words]),
-            game.information,
-            json.dumps(dataclasses.asdict(game.letter_extractor)),
-        )
+        return {
+            "session_uuid": meta.session_uuid,
+            "lang": meta.lang,
+            "word_length": meta.word_length,
+            "game_mode": meta.game_mode.value,
+            "max_tries": meta.max_tries,
+            "current_tries": meta.current_tries,
+            "guesses": json.dumps(meta.guesses),
+            "patterns": json.dumps(meta.patterns),
+            "created_timestamp": meta.created_timestamp,
+            "last_active_timestamp": meta.last_active_timestamp,
+            "word": word_codec.tord_to_int(game.word),
+            "pool_words": json.dumps([word_codec.tord_to_int(word) for word in game.pool_words]),
+            "information": game.information,
+            "letter_extractor": json.dumps(dataclasses.asdict(game.letter_extractor)),
+            "version": session.version,
+        }
 
-    def _insert_row(self, row: tuple) -> None:
-        """Insert/overwrite a session row. Caller must already hold `self.lock`/`self.db`."""
-        self.db.execute(
-            """
-            INSERT INTO sessions (session_uuid, lang, word_length, game_mode, max_tries, current_tries,
-                                  guesses, patterns, created_timestamp, last_active_timestamp,
-                                  word, pool_words, information, letter_extractor)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(session_uuid) DO UPDATE SET
-                game_mode=excluded.game_mode, max_tries=excluded.max_tries, current_tries=excluded.current_tries,
-                guesses=excluded.guesses, patterns=excluded.patterns, last_active_timestamp=excluded.last_active_timestamp,
-                word=excluded.word, pool_words=excluded.pool_words, information=excluded.information,
-                letter_extractor=excluded.letter_extractor
-        """,
-            row,
-        )
+    def insert(self, session: models.GameSession, max_sessions: int) -> int:
+        """Persist a *new* session, first evicting the least recently active ones if full.
 
-    def save(self, session: models.GameSession) -> None:
-        """Persist a session, inserting or overwriting it by `session_uuid`.
+        Counting, evicting and inserting run in one transaction under the
+        store's lock, so concurrent creations can never push the count past
+        `max_sessions`, nor evict more sessions than needed.
 
         Args:
             session (models.GameSession): Session to persist.
-        """
-        with self.lock:
-            self._insert_row(self._build_row(session))
-
-    def save_if_under_limit(self, session: models.GameSession, max_sessions: int) -> bool:
-        """Persist a *new* session, but only if the current count is under `max_sessions`.
-
-        Counting and inserting run in one transaction under the held lock, unlike a separate
-        `count()` call followed by `save()` - the previous pattern was a
-        check-then-act race where two concurrent requests could both observe
-        a count under the cap before either had inserted, letting the cap be
-        exceeded.
-
-        Args:
-            session (models.GameSession): Session to persist.
-            max_sessions (int): Maximum sessions allowed before this insert is rejected.
+            max_sessions (int): Maximum number of stored sessions.
 
         Returns:
-            bool: `True` if the session was saved, `False` if the cap was
-            already reached (session is NOT persisted in that case).
+            int: Number of sessions evicted to make room (0 when there was room).
         """
         with self.lock, sqlite_utils.transaction(self.db):
-            current_count = self.db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            current_count: int = self.db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            evicted = 0
             if current_count >= max_sessions:
-                return False
+                evicted = self.db.execute(
+                    _DELETE_LEAST_ACTIVE, (current_count - max_sessions + 1,)
+                ).rowcount
+            _ = self.db.execute(_INSERT, self._build_row(session))
 
-            self._insert_row(self._build_row(session))
-            return True
+        if evicted:
+            logger.info("Store full: evicted %d least recently active session(s)", evicted)
+        return evicted
+
+    def save(self, session: models.GameSession) -> bool:
+        """Persist an existing session's changes, unless another request saved it meanwhile.
+
+        On success, `session.version` is advanced to match the stored row, so
+        the same object can be saved again.
+
+        Args:
+            session (models.GameSession): Session to persist, as loaded (then mutated).
+
+        Returns:
+            bool: `True` if saved; `False` if the stored row is no longer at
+            `session.version` (a concurrent save won, or the session was
+            deleted or evicted), in which case nothing is written.
+        """
+        with self.lock:
+            saved = self.db.execute(_UPDATE, self._build_row(session)).rowcount == 1
+
+        if saved:
+            session.version += 1
+        else:
+            logger.info(
+                "Session %s changed or vanished since it was loaded - not saved",
+                models.redact_uuid(session.meta.session_uuid),
+            )
+        return saved
 
     def load(self, session_uuid: str) -> models.GameSession | None:
         """Load a session by `session_uuid`.
@@ -177,12 +216,13 @@ class SessionStore:
             return None
 
         record = dict(zip(columns, row, strict=True))
-
-        lang_launcher = self._lang_launcher(record["lang"], record["word_length"])
+        lang_launcher = sources.refresh_lang_launcher_if_stale(
+            self.app_sources, record["lang"], record["word_length"]
+        )
         if lang_launcher is None:
             logger.warning(
                 "Session %s refers to an unavailable language/word_length (%s/%d)",
-                session_uuid,
+                models.redact_uuid(session_uuid),
                 record["lang"],
                 record["word_length"],
             )
@@ -200,23 +240,36 @@ class SessionStore:
             created_timestamp=record["created_timestamp"],
             last_active_timestamp=record["last_active_timestamp"],
         )
+        game = wordle.Wordle(lang_launcher, state=self._game_state(record))
+        return models.GameSession(meta=meta, game=game, version=record["version"])
 
-        game = wordle.Wordle(lang_launcher)
-        game.word = word_codec.tord_from_int(record["word"], record["word_length"])
-        game.pool_words = {
-            word_codec.tord_from_int(packed, record["word_length"])
-            for packed in json.loads(record["pool_words"])
-        }
-        game.information = record["information"]
+    @staticmethod
+    def _game_state(record: dict[str, Any]) -> wordle.GameState:
+        """Decode the stored solver state of a session row.
+
+        Args:
+            record (dict[str, Any]): One `sessions` row, by column name.
+
+        Returns:
+            wordle.GameState: The game's target word, candidate pool, remaining
+            information and letter knowledge.
+        """
+        word_length: int = record["word_length"]
         # JSON object keys are always strings; `letter_extractor`'s inner
         # dicts are keyed by shifted-ordinal ints, so they need converting back.
-        raw_extractor: dict[str, dict[int, int]] = json.loads(record["letter_extractor"])
-        game.letter_extractor = computing.LetterExtractor(
-            incl={int(letter): count for letter, count in raw_extractor["incl"].items()},
-            excl={int(letter): count for letter, count in raw_extractor["excl"].items()},
+        raw_extractor: dict[str, dict[str, int]] = json.loads(record["letter_extractor"])
+        return wordle.GameState(
+            word=word_codec.tord_from_int(record["word"], word_length),
+            pool_words={
+                word_codec.tord_from_int(packed, word_length)
+                for packed in json.loads(record["pool_words"])
+            },
+            information=record["information"],
+            letter_extractor=computing.LetterExtractor(
+                incl={int(letter): count for letter, count in raw_extractor["incl"].items()},
+                excl={int(letter): count for letter, count in raw_extractor["excl"].items()},
+            ),
         )
-
-        return models.GameSession(meta=meta, game=game)
 
     def delete(self, session_uuid: str) -> None:
         """Delete a session by `session_uuid`. A no-op if it doesn't exist.

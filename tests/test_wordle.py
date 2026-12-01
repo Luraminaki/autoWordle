@@ -94,11 +94,17 @@ def test_submit_guess_and_pattern_rejects_invalid_pattern(
     assert game.submit_guess_and_pattern(guess, (9, 9, 9, 9, 9)) is None
 
 
-def test_submit_guess_and_pattern_impossible_combo_empties_pool(
+def test_submit_guess_and_pattern_impossible_combo_keeps_pool(
     tmp_path: pathlib.Path, mini_words_file: pathlib.Path
 ) -> None:
+    """A pattern no candidate produces is refused and the pool left as it was.
+
+    Committing the empty pool used to break the session for good: every later
+    guess, even a corrected one, then found no candidate.
+    """
     launcher = _build_launcher(tmp_path, mini_words_file)
     game = wordle.Wordle(launcher)
+    pool_before = game.pool_words.copy()
 
     guess = next(iter(launcher.words))
     # A pattern this guess never actually produces against any pool word -
@@ -114,7 +120,7 @@ def test_submit_guess_and_pattern_impossible_combo_empties_pool(
     )
 
     assert game.submit_guess_and_pattern(guess, impossible_pattern) is None
-    assert game.pool_words == set()
+    assert game.pool_words == pool_before
 
 
 def test_best_guesses_escapes_same_family_trap(tmp_path: pathlib.Path) -> None:

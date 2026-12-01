@@ -5,11 +5,16 @@
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import dataclasses
 import logging
 import random
 import time
+from typing import TYPE_CHECKING
 
-from autoWordle.modules import computing, helpers, solver, statics
+from autoWordle.modules import computing, solver, statics
+
+if TYPE_CHECKING:
+    from autoWordle.modules import helpers
 
 logger = logging.getLogger(__name__)
 
@@ -23,24 +28,33 @@ logger = logging.getLogger(__name__)
 _FULL_SCAN_POOL_THRESHOLD = 50
 
 
+@dataclasses.dataclass
+class GameState:
+    """The persisted part of a game: what `Wordle` restores a stored session from."""
+
+    word: computing.Tord
+    pool_words: set[computing.Tord]
+    information: float
+    letter_extractor: computing.LetterExtractor
+
+
 class Wordle:
     """Tracks one game's candidate pool, remaining entropy, and target word."""
 
-    def __init__(self, language_launcher: helpers.LangLauncher) -> None:
-        """Start a new game against `language_launcher`'s word list.
+    def __init__(
+        self, language_launcher: "helpers.LangLauncher", state: GameState | None = None
+    ) -> None:
+        """Start a new game against `language_launcher`'s word list, or resume one.
 
         Args:
             language_launcher (helpers.LangLauncher): Loaded word list (and, if available,
                 exhaustive solver data).
+            state (GameState | None): A stored game to resume. Without it, a new
+                target word is drawn (see `reset`) - which copies the whole word
+                list, wasted work when the state is about to be overwritten.
         """
         self.language_launcher: helpers.LangLauncher = language_launcher
-
-        logger.info("Computing remaining information...")
-        self.pool_words: set[computing.Tord] = set()
-        self.information: float = 0.0
-        self.word: computing.Tord = ()
         self.shift: int = language_launcher.shift
-        self.letter_extractor: computing.LetterExtractor = computing.LetterExtractor()
         # Best next-guess ranking: pool-only entropy while the pool is large
         # (cheap, already what `pool_words_information` is), or full-dictionary
         # entropy against the current pool once it's small enough to be worth
@@ -49,8 +63,14 @@ class Wordle:
         # meaningful to narrow yet at the start of a fresh game.
         self.best_guesses: computing.WordsInformation = []
 
-        self.reset()
-        logger.info("Remaining information is: %s bit(s)", round(self.information, 2))
+        if state is None:
+            state = self._draw_new_game()
+            logger.debug("New game, remaining information: %s bit(s)", round(state.information, 2))
+
+        self.word: computing.Tord = state.word
+        self.pool_words: set[computing.Tord] = state.pool_words
+        self.information: float = state.information
+        self.letter_extractor: computing.LetterExtractor = state.letter_extractor
 
     def _is_invalid_word(self, word: computing.Tord) -> bool:
         return (
@@ -64,13 +84,27 @@ class Wordle:
 
         return len(pattern) != self.language_launcher.word_length or foreign_found
 
+    def _draw_new_game(self) -> GameState:
+        """Draw a random target word, with the whole word list as candidates.
+
+        Returns:
+            GameState: A fresh game's state.
+        """
+        pool_words = self.language_launcher.words.copy()
+        return GameState(
+            word=random.choice(self.language_launcher.sorted_words),
+            pool_words=pool_words,
+            information=-computing.safe_log2(1.0 / float(len(pool_words))),
+            letter_extractor=computing.LetterExtractor(),
+        )
+
     def reset(self) -> None:
         """Pick a new random target word and reset the candidate pool/solver state."""
-        self.pool_words = self.language_launcher.words.copy()
-        self.information = -computing.safe_log2(1.0 / float(len(self.pool_words)))
-        self.word = random.choice(list(self.pool_words))
-
-        self.letter_extractor = computing.LetterExtractor()
+        state = self._draw_new_game()
+        self.word = state.word
+        self.pool_words = state.pool_words
+        self.information = state.information
+        self.letter_extractor = state.letter_extractor
         self.best_guesses = []
 
     def submit_guess_and_pattern(
@@ -84,8 +118,8 @@ class Wordle:
 
         Returns:
             computing.WordsInformation | None: Remaining candidates ranked by
-            entropy, or `None` if `guess`/`pattern` are invalid or no
-            candidates remain.
+            entropy, or `None` if `guess`/`pattern` are invalid or would leave
+            no candidate (the game is then left unchanged).
         """
         if self._is_invalid_word(guess):
             logger.warning("Word %s is not allowed", guess)
@@ -101,11 +135,14 @@ class Wordle:
             logger.info("Pool words is empty")
             return None
 
-        self.pool_words = self.language_launcher.narrow_candidates(self.pool_words, guess, pattern)
-
-        if not self.pool_words:
-            logger.info("Pool words is empty")
+        narrowed = self.language_launcher.narrow_candidates(self.pool_words, guess, pattern)
+        if not narrowed:
+            # Keep the current pool: an impossible guess/pattern pair is most
+            # likely a typo, and committing the empty pool would leave the game
+            # with no candidate for good.
+            logger.info("No candidate matches this guess/pattern - pool left unchanged")
             return None
+        self.pool_words = narrowed
 
         # Each guess's own "self-match" outcome (guessing pool word W when the
         # answer actually is W) counts here: it is real information.

@@ -53,6 +53,8 @@ async function request(method, path, body) {
     } catch {
       // body wasn't JSON (or was empty) - fall through to the generic message
     }
+    // A 422 lists one {msg, loc, ...} entry per invalid field.
+    if (Array.isArray(detail)) detail = detail.map((entry) => entry.msg).join('; ');
     throw new Error(detail || `${method} ${path} failed: HTTP ${res.status}`);
   }
 

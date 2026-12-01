@@ -187,9 +187,8 @@ async function resumeSession() {
 
     onSessionCreated();
   } catch (err) {
-    // Either way (backend says unknown, or a network failure) it means the
-    // same thing to the user here - the backend's own message for "session
-    // not found" is a generic INTERNAL_ERROR, not worth surfacing verbatim.
+    // An ApiError here is the backend saying the session is gone
+    // (SESSION_NOT_FOUND) - shown as a friendlier sentence than the raw code.
     el.resumeError.textContent = err instanceof ApiError
       ? 'No session found with that ID - double check it and try again'
       : `Could not reach the server (${err.message})`;

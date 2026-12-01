@@ -2,10 +2,13 @@
     "service_id": "wordle",
     "logging_level": "INFO",
     "data_folder": "data/",
-    "MAX_SESSIONS": 5,
+    "MAX_SESSIONS": 200,
     "SESSION_TTL_SECONDS": 1800,
     "DEFAULT_RATE_LIMIT_PER_MINUTE": 60,
     "PRECOMPUTE_RATE_LIMIT_PER_MINUTE": 5,
     "default_word_lengths": [5],
-    "use_compendium": false
+    "min_word_length": 4,
+    "max_word_length": 8,
+    "use_compendium": false,
+    "client_ip_header": "CF-Connecting-IP"
 }

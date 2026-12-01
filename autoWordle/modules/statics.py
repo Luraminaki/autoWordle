@@ -8,6 +8,10 @@
 import enum
 import itertools as it
 
+# Longest word the solver can handle: its base-3 pattern codes are int32, and
+# 3**19 - 1 is the largest all-EXACT code that still fits (3**20 overflows).
+MAX_SUPPORTED_WORD_LENGTH = 19
+
 
 class StatusLetter(enum.IntEnum):
     """Per-letter guess evaluation, as an ordered int enum (used as pattern digits)."""
@@ -64,6 +68,9 @@ _PATTERN_TO_EMOJI = {
     StatusLetter.EXACT: "🟩",
 }
 _EMOJI_TO_PATTERN = {emoji: status.value for status, emoji in _PATTERN_TO_EMOJI.items()}
+
+# Every emoji a pattern may contain, one per `StatusLetter`.
+PATTERN_EMOJI = "".join(_PATTERN_TO_EMOJI.values())
 
 
 def pattern_to_emoji(pattern: tuple[int, ...]) -> str:

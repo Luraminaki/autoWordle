@@ -6,8 +6,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from autoWordle.app import models
 from autoWordle.legacy import compendium
-from autoWordle.modules import helpers, word_codec
+from autoWordle.modules import computing, helpers, statics, word_codec
 
 if TYPE_CHECKING:
     import pathlib
@@ -24,6 +25,8 @@ OLD_CSV = b"crane,3.5\r\n"
 UNWRITABLE_WORD = (0x110000,)
 #: Bytes of a cache file left behind by a build that crashed before writing a valid database.
 LEFTOVER_CACHE = b"not a sqlite database"
+#: Guesses allowed per session.
+MAX_TRIES = 6
 
 
 def _copy_mini(directory: "pathlib.Path", mini_words_file: "pathlib.Path") -> "pathlib.Path":
@@ -121,3 +124,32 @@ def test_a_fast_build_still_reports_its_completion(
     )
 
     assert [done for done, _ in calls] == [1.0]
+
+
+def test_initial_hints_are_computed_once_per_launcher(
+    tmp_path: "pathlib.Path", mini_words_file: "pathlib.Path", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every ASSISTED session of a language shares one computation of its opening hints."""
+    lang_launcher = helpers.LangLauncher(
+        _copy_mini(tmp_path, mini_words_file), compute_best_opening=True, word_length=WORD_LENGTH
+    )
+    sessions = [
+        models.create_game_session(
+            "mini", WORD_LENGTH, lang_launcher, statics.GameMode.GAME_MODE_ASSISTED, MAX_TRIES
+        )
+        for _ in range(2)
+    ]
+    computed: list[int] = []
+    original = computing.gather_pool_letters
+
+    def counting(pool: computing.WordsInformation) -> tuple[set[int], dict[int, int]]:
+        computed.append(len(pool))
+        return original(pool)
+
+    monkeypatch.setattr(computing, "gather_pool_letters", counting)
+
+    first, second = (models.get_initial_hints(session) for session in sessions)
+
+    assert first is not None
+    assert first == second
+    assert len(computed) == 1

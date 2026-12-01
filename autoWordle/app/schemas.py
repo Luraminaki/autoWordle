@@ -16,8 +16,9 @@ per-item validation overhead for millions of entries with no contract benefit.
 """
 
 import pathlib
+from typing import ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from autoWordle.modules import statics
 from autoWordle.modules.helpers import LangLauncher
@@ -31,10 +32,12 @@ class AppConfig(BaseModel):
     instead (`paths.get_app_version`) rather than duplicated here.
     """
 
-    model_config = ConfigDict(populate_by_name=True)
+    # `extra="forbid"`: a misspelled key would otherwise be silently ignored,
+    # leaving its setting at the default without any warning.
+    model_config: ClassVar[ConfigDict] = ConfigDict(populate_by_name=True, extra="forbid")
 
     service_id: str
-    logging_level: str
+    logging_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
     data_folder: str
     max_sessions: int = Field(alias="MAX_SESSIONS", gt=0)
     session_ttl_seconds: int = Field(alias="SESSION_TTL_SECONDS", gt=0)
@@ -52,9 +55,53 @@ class AppConfig(BaseModel):
     # never build a `LangLauncher` for any language at all - not even for
     # GAME_MODE_PLAY, which needs nothing but the plain word list.
     default_word_lengths: tuple[int, ...] | list[int] = Field(default_factory=lambda: [5])
+    # Word lengths the API accepts (sessions, precompute): the solver's memory
+    # and time grow fast with the length, so an unbounded one could exhaust the
+    # server. Capped by what the solver's pattern codes can represent at all.
+    min_word_length: int = Field(default=4, gt=0, le=statics.MAX_SUPPORTED_WORD_LENGTH)
+    max_word_length: int = Field(default=8, gt=0, le=statics.MAX_SUPPORTED_WORD_LENGTH)
     # Back the solver with a precomputed per-language SQLite pattern compendium
     # (`autoWordle.legacy`) instead of computing patterns on the fly with numpy.
     use_compendium: bool = False
+    # Request header holding the real client address, set by the reverse proxy
+    # in front of the app; `None` to use the TCP peer address instead. Render
+    # puts Cloudflare in front of every web service, and Cloudflare sets
+    # `CF-Connecting-IP` itself (rejecting requests that send their own), unlike
+    # `X-Forwarded-For`, whose entries a client can forge. Only safe behind a
+    # proxy that sets it: anywhere else a client could pick its own address.
+    client_ip_header: str | None = "CF-Connecting-IP"
+
+    @model_validator(mode="after")
+    def _check_word_lengths(self) -> Self:
+        """Check the word length range is ordered and holds the default lengths.
+
+        Returns:
+            Self: The validated config.
+
+        Raises:
+            ValueError: If `min_word_length > max_word_length`, or a default
+                word length falls outside that range.
+        """
+        if self.min_word_length > self.max_word_length:
+            raise ValueError(
+                f"min_word_length ({self.min_word_length}) must not exceed "
+                + f"max_word_length ({self.max_word_length})"
+            )
+        outside = [length for length in self.default_word_lengths if not self.allows(length)]
+        if outside:
+            raise ValueError(f"default_word_lengths {outside} outside the allowed word lengths")
+        return self
+
+    def allows(self, word_length: int) -> bool:
+        """Tell whether `word_length` is within the configured range.
+
+        Args:
+            word_length (int): Word length to check.
+
+        Returns:
+            bool: `True` if `min_word_length <= word_length <= max_word_length`.
+        """
+        return self.min_word_length <= word_length <= self.max_word_length
 
 
 class PrecomputedEntry(BaseModel):
@@ -65,7 +112,7 @@ class PrecomputedEntry(BaseModel):
     string placeholder, unlike `PrecomputedEntryClient`.
     """
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(arbitrary_types_allowed=True)
 
     path: pathlib.Path
     length: int
@@ -76,7 +123,7 @@ class PrecomputedEntry(BaseModel):
 class LangSource(BaseModel):
     """One language's word list plus any precomputed solver data."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(arbitrary_types_allowed=True)
 
     path: pathlib.Path
     pre_computed: dict[str, PrecomputedEntry] = Field(default_factory=dict)
@@ -85,7 +132,7 @@ class LangSource(BaseModel):
 class AppSources(BaseModel):
     """Full in-process application state assembled at startup."""
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(arbitrary_types_allowed=True)
 
     config: AppConfig
     langs: dict[str, LangSource]

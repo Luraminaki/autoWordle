@@ -8,7 +8,7 @@ import pathlib
 import pytest
 from pydantic import ValidationError
 
-from autoWordle.app import models, schemas
+from autoWordle.app import models, precompute_jobs, schemas, sources
 from autoWordle.modules import helpers, statics
 
 # ===================================================================================================
@@ -33,7 +33,7 @@ def test_app_config_defaults_default_word_lengths() -> None:
 
 
 def test_init_app_sources_from_test_root(test_app_root: pathlib.Path) -> None:
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
 
     assert "mini" in app_sources.langs
     assert "5" in app_sources.langs["mini"].pre_computed
@@ -43,7 +43,7 @@ def test_init_app_sources_client_view_validates(test_app_root: pathlib.Path) -> 
     # `client=True` returns a distinct `AppSourcesClientView` (string
     # placeholders throughout, no live `LangLauncher` objects) rather than
     # reusing `AppSources`, so this must be validated directly.
-    client_sources = models.init_app_sources(app_root=test_app_root, client=True)
+    client_sources = sources.init_app_sources(app_root=test_app_root, client=True)
 
     assert client_sources.langs["mini"].pre_computed["5"].lang_launcher == "LangLauncher"
 
@@ -56,7 +56,7 @@ def test_create_game_session_rejects_missing_lang_launcher() -> None:
 def test_create_game_session_rejects_solve_mode_without_exhaustive_data(
     test_app_root: pathlib.Path,
 ) -> None:
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
 
     # Regression test for the original bug: this used to silently return `{}`
@@ -68,7 +68,7 @@ def test_create_game_session_rejects_solve_mode_without_exhaustive_data(
 def test_create_game_session_allows_play_mode_without_exhaustive_data(
     test_app_root: pathlib.Path,
 ) -> None:
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
 
     session = models.create_game_session(
@@ -113,8 +113,8 @@ def test_refresh_lang_launcher_if_stale_picks_up_build_from_another_worker(
     # on next use.
     from autoWordle.app import precompute_store
 
-    worker_a_sources = models.init_app_sources(app_root=test_app_root)
-    worker_b_sources = models.init_app_sources(app_root=test_app_root)
+    worker_a_sources = sources.init_app_sources(app_root=test_app_root)
+    worker_b_sources = sources.init_app_sources(app_root=test_app_root)
 
     # Neither worker sees exhaustive data for mini/5 yet (no `*_info.csv`
     # marker exists for it in the test data folder).
@@ -124,14 +124,14 @@ def test_refresh_lang_launcher_if_stale_picks_up_build_from_another_worker(
     # "Worker A" builds it - writes the real *_info.csv/cache sidecars to
     # disk and updates worker_a_sources in place.
     job_store = precompute_store.PrecomputeJobStore(test_app_root / "jobs.sqlite")
-    result = models.request_precompute(worker_a_sources, job_store, "mini", 5)
+    result = precompute_jobs.request_precompute(worker_a_sources, job_store, "mini", 5)
     assert result.should_start is True
-    models.run_precompute_job(worker_a_sources, job_store, "mini", 5)
+    precompute_jobs.run_precompute_job(worker_a_sources, job_store, "mini", 5)
     assert worker_a_sources.langs["mini"].pre_computed["5"].lang_launcher.words_information
 
     # "Worker B" still doesn't know, until asked to refresh.
     assert not worker_b_sources.langs["mini"].pre_computed["5"].lang_launcher.words_information
-    refreshed = models.refresh_lang_launcher_if_stale(worker_b_sources, "mini", 5)
+    refreshed = sources.refresh_lang_launcher_if_stale(worker_b_sources, "mini", 5)
 
     assert refreshed is not None
     assert refreshed.words_information
@@ -143,14 +143,14 @@ def test_refresh_lang_launcher_if_stale_picks_up_build_from_another_worker(
 def test_refresh_lang_launcher_if_stale_returns_none_for_unknown_lang(
     test_app_root: pathlib.Path,
 ) -> None:
-    app_sources = models.init_app_sources(app_root=test_app_root)
-    assert models.refresh_lang_launcher_if_stale(app_sources, "does-not-exist", 5) is None
+    app_sources = sources.init_app_sources(app_root=test_app_root)
+    assert sources.refresh_lang_launcher_if_stale(app_sources, "does-not-exist", 5) is None
 
 
 def test_build_client_view_reflects_current_state(test_app_root: pathlib.Path) -> None:
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
 
-    client_view = models.build_client_view(app_sources)
+    client_view = sources.build_client_view(app_sources)
 
     assert "mini" in client_view.langs
     assert client_view.langs["mini"].pre_computed["5"].lang_launcher == "LangLauncher"
@@ -165,9 +165,9 @@ def test_build_client_view_does_not_leak_the_server_filesystem_path(
     # own convention - not the full absolute server-side path, which would
     # leak the server's filesystem layout (directory structure, OS username
     # on Windows, etc.) to any caller of GET /get_app_sources.
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
 
-    client_view = models.build_client_view(app_sources)
+    client_view = sources.build_client_view(app_sources)
 
     assert client_view.langs["mini"].path == "mini.txt"
     assert client_view.langs["mini"].pre_computed["5"].path == "mini.txt"
@@ -177,14 +177,14 @@ def test_build_client_view_does_not_leak_the_server_filesystem_path(
 def test_build_client_view_picks_up_build_from_another_worker(test_app_root: pathlib.Path) -> None:
     from autoWordle.app import precompute_store
 
-    worker_a_sources = models.init_app_sources(app_root=test_app_root)
-    worker_b_sources = models.init_app_sources(app_root=test_app_root)
+    worker_a_sources = sources.init_app_sources(app_root=test_app_root)
+    worker_b_sources = sources.init_app_sources(app_root=test_app_root)
 
     job_store = precompute_store.PrecomputeJobStore(test_app_root / "jobs.sqlite")
-    _ = models.request_precompute(worker_a_sources, job_store, "mini", 5)
-    models.run_precompute_job(worker_a_sources, job_store, "mini", 5)
+    _ = precompute_jobs.request_precompute(worker_a_sources, job_store, "mini", 5)
+    precompute_jobs.run_precompute_job(worker_a_sources, job_store, "mini", 5)
 
-    client_view = models.build_client_view(worker_b_sources)
+    client_view = sources.build_client_view(worker_b_sources)
 
     assert client_view.langs["mini"].pre_computed["5"].has_exhaustive_data is True
     assert client_view.langs["mini"].pre_computed["5"].lang_launcher == "LangLauncher"
@@ -207,13 +207,13 @@ def test_build_client_view_reports_exhaustive_data_right_after_its_own_build(
     # unlike the cross-worker discovery test above).
     from autoWordle.app import precompute_store
 
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     job_store = precompute_store.PrecomputeJobStore(test_app_root / "jobs.sqlite")
 
-    _ = models.request_precompute(app_sources, job_store, "mini", 5)
-    models.run_precompute_job(app_sources, job_store, "mini", 5)
+    _ = precompute_jobs.request_precompute(app_sources, job_store, "mini", 5)
+    precompute_jobs.run_precompute_job(app_sources, job_store, "mini", 5)
 
-    client_view = models.build_client_view(app_sources)
+    client_view = sources.build_client_view(app_sources)
 
     assert client_view.langs["mini"].pre_computed["5"].has_exhaustive_data is True
     job_store.close()
@@ -224,7 +224,7 @@ def test_submit_guess_raises_when_no_tries_remaining(test_app_root: pathlib.Path
     # invalid word - webapp.api_views.submit_guess then always reported both
     # as INVALID_WORD, telling a player who was simply out of tries that
     # their (possibly valid) word was invalid.
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
 
     session = models.create_game_session(
@@ -243,7 +243,7 @@ def test_submit_guess_raises_when_no_tries_remaining(test_app_root: pathlib.Path
 
 
 def test_submit_guess_and_get_stats_round_trip(test_app_root: pathlib.Path) -> None:
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
 
     session = models.create_game_session(
@@ -271,10 +271,10 @@ def test_get_initial_hints_reports_best_opening_before_any_guess(
 ) -> None:
     from autoWordle.app import precompute_store
 
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     job_store = precompute_store.PrecomputeJobStore(test_app_root / "jobs.sqlite")
-    _ = models.request_precompute(app_sources, job_store, "mini", 5)
-    models.run_precompute_job(app_sources, job_store, "mini", 5)
+    _ = precompute_jobs.request_precompute(app_sources, job_store, "mini", 5)
+    precompute_jobs.run_precompute_job(app_sources, job_store, "mini", 5)
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
 
     session = models.create_game_session(
@@ -294,7 +294,7 @@ def test_get_initial_hints_reports_best_opening_before_any_guess(
 
 
 def test_get_initial_hints_returns_none_for_play_mode(test_app_root: pathlib.Path) -> None:
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
 
     session = models.create_game_session(
@@ -313,7 +313,7 @@ def test_get_initial_hints_returns_none_without_exhaustive_data(
     # confirm get_initial_hints doesn't assume that invariant blindly.
     from autoWordle.modules import wordle
 
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
     assert (
         not lang_launcher.words_information
@@ -354,7 +354,7 @@ def test_init_app_sources_forwards_use_compendium(test_app_root: pathlib.Path) -
     config = json.loads(config_file.read_text(encoding="utf-8"))
     _ = config_file.write_text(json.dumps({**config, "use_compendium": True}), encoding="utf-8")
 
-    app_sources = models.init_app_sources(app_root=test_app_root)
+    app_sources = sources.init_app_sources(app_root=test_app_root)
 
     lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
     assert lang_launcher is not None
