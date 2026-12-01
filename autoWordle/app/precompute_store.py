@@ -24,15 +24,18 @@ The table does triple duty:
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-import _thread
 import dataclasses
 import logging
-import pathlib
-import sqlite3
 import time
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from autoWordle.modules import sqlite_utils, statics
+
+if TYPE_CHECKING:
+    import _thread
+    import pathlib
+    import sqlite3
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +80,7 @@ class PrecomputeRequestResult:
 class PrecomputeJobStore:
     """A SQLite-backed store of precompute job state, keyed by `(lang, word_length)`."""
 
-    def __init__(self, db_path: str | pathlib.Path) -> None:
+    def __init__(self, db_path: "str | pathlib.Path") -> None:
         """Open (creating if needed) the job database.
 
         Args:
@@ -87,7 +90,7 @@ class PrecomputeJobStore:
         self.lock: _thread.LockType = Lock()
         self.db: sqlite3.Connection = sqlite_utils.open_connection(self.db_path)
 
-        with self.lock, self.db:
+        with self.lock:
             _ = self.db.execute("""
                     CREATE TABLE IF NOT EXISTS precompute_jobs (
                         lang TEXT NOT NULL,
@@ -107,6 +110,9 @@ class PrecomputeJobStore:
     # acquires it exactly once; `self.lock` is a plain (non-reentrant)
     # `threading.Lock`, so a helper acquiring it again from inside a public
     # method's own `with self.lock:` block would deadlock.
+    # Every public method that reads then writes runs inside one
+    # `sqlite_utils.transaction` (the connection is in autocommit mode), so
+    # another worker's connection can't interleave between the two.
 
     def _is_stale(self, updated_timestamp: float, now: float) -> bool:
         return (now - updated_timestamp) > _STALE_TIMEOUT_SECONDS
@@ -114,7 +120,8 @@ class PrecomputeJobStore:
     def _has_other_active_job(self, now: float, lang: str, word_length: int) -> bool:
         """True if some *other* `(lang, word_length)` is running and not stale."""
         rows = self.db.execute(
-            "SELECT updated_timestamp FROM precompute_jobs WHERE status = ? AND NOT (lang = ? AND word_length = ?)",
+            "SELECT updated_timestamp FROM precompute_jobs "
+            + "WHERE status = ? AND NOT (lang = ? AND word_length = ?)",
             (statics.PrecomputeStatus.RUNNING.value, lang, word_length),
         ).fetchall()
         return any(not self._is_stale(updated_timestamp, now) for (updated_timestamp,) in rows)
@@ -131,8 +138,8 @@ class PrecomputeJobStore:
         """
         count_ahead = self.db.execute(
             "SELECT COUNT(*) FROM precompute_jobs WHERE status = ? AND "
-            "(created_timestamp < ? OR (created_timestamp = ? AND rowid < ("
-            "SELECT rowid FROM precompute_jobs WHERE lang = ? AND word_length = ?)))",
+            + "(created_timestamp < ? OR (created_timestamp = ? AND rowid < ("
+            + "SELECT rowid FROM precompute_jobs WHERE lang = ? AND word_length = ?)))",
             (
                 statics.PrecomputeStatus.QUEUED.value,
                 created_timestamp,
@@ -144,9 +151,14 @@ class PrecomputeJobStore:
         return count_ahead + 1
 
     def _claim_next_queued(self) -> tuple[str, int] | None:
-        """Atomically claim the oldest queued job, if any, marking it running."""
+        """Claim the oldest queued job, if any, marking it running.
+
+        Atomic only inside the caller's `sqlite_utils.transaction`, like every
+        read-then-write helper here.
+        """
         row = self.db.execute(
-            "SELECT lang, word_length FROM precompute_jobs WHERE status = ? ORDER BY created_timestamp ASC, rowid ASC LIMIT 1",
+            "SELECT lang, word_length FROM precompute_jobs WHERE status = ? "
+            + "ORDER BY created_timestamp ASC, rowid ASC LIMIT 1",
             (statics.PrecomputeStatus.QUEUED.value,),
         ).fetchone()
         if row is None:
@@ -154,7 +166,8 @@ class PrecomputeJobStore:
 
         lang, word_length = row
         cursor = self.db.execute(
-            "UPDATE precompute_jobs SET status = ?, updated_timestamp = ? WHERE lang = ? AND word_length = ? AND status = ?",
+            "UPDATE precompute_jobs SET status = ?, updated_timestamp = ? "
+            + "WHERE lang = ? AND word_length = ? AND status = ?",
             (
                 statics.PrecomputeStatus.RUNNING.value,
                 time.time(),
@@ -184,11 +197,12 @@ class PrecomputeJobStore:
             combination is already queued or running; the caller should
             subscribe to its progress instead of starting a duplicate.
         """
-        with self.lock, self.db:
+        with self.lock, sqlite_utils.transaction(self.db):
             now = time.time()
 
             row = self.db.execute(
-                "SELECT status, created_timestamp, updated_timestamp FROM precompute_jobs WHERE lang = ? AND word_length = ?",
+                "SELECT status, created_timestamp, updated_timestamp FROM precompute_jobs "
+                + "WHERE lang = ? AND word_length = ?",
                 (lang, word_length),
             ).fetchone()
 
@@ -221,11 +235,13 @@ class PrecomputeJobStore:
 
             _ = self.db.execute(
                 """
-                INSERT INTO precompute_jobs (lang, word_length, status, fraction_done, eta_seconds, error, created_timestamp, updated_timestamp)
+                INSERT INTO precompute_jobs (lang, word_length, status, fraction_done, eta_seconds,
+                                             error, created_timestamp, updated_timestamp)
                 VALUES (?, ?, ?, 0.0, 0.0, '', ?, ?)
                 ON CONFLICT(lang, word_length) DO UPDATE SET
                     status = excluded.status, fraction_done = 0.0, eta_seconds = 0.0, error = '',
-                    created_timestamp = excluded.created_timestamp, updated_timestamp = excluded.updated_timestamp
+                    created_timestamp = excluded.created_timestamp,
+                    updated_timestamp = excluded.updated_timestamp
             """,
                 (lang, word_length, new_status.value, now, now),
             )
@@ -250,9 +266,10 @@ class PrecomputeJobStore:
             fraction_done (float): Completion fraction, `0.0`-`1.0`.
             eta_seconds (float): Estimated seconds remaining.
         """
-        with self.lock, self.db:
+        with self.lock:
             _ = self.db.execute(
-                "UPDATE precompute_jobs SET fraction_done = ?, eta_seconds = ?, updated_timestamp = ? WHERE lang = ? AND word_length = ?",
+                "UPDATE precompute_jobs SET fraction_done = ?, eta_seconds = ?, "
+                + "updated_timestamp = ? WHERE lang = ? AND word_length = ?",
                 (fraction_done, eta_seconds, time.time(), lang, word_length),
             )
 
@@ -267,9 +284,10 @@ class PrecomputeJobStore:
             tuple[str, int] | None: The `(lang, word_length)` of the job the
             caller should run next, or `None` if the queue is empty.
         """
-        with self.lock, self.db:
+        with self.lock, sqlite_utils.transaction(self.db):
             _ = self.db.execute(
-                "UPDATE precompute_jobs SET status = ?, fraction_done = 1.0, updated_timestamp = ? WHERE lang = ? AND word_length = ?",
+                "UPDATE precompute_jobs SET status = ?, fraction_done = 1.0, updated_timestamp = ? "
+                + "WHERE lang = ? AND word_length = ?",
                 (statics.PrecomputeStatus.DONE.value, time.time(), lang, word_length),
             )
             return self._claim_next_queued()
@@ -286,9 +304,10 @@ class PrecomputeJobStore:
             tuple[str, int] | None: The `(lang, word_length)` of the job the
             caller should run next, or `None` if the queue is empty.
         """
-        with self.lock, self.db:
+        with self.lock, sqlite_utils.transaction(self.db):
             _ = self.db.execute(
-                "UPDATE precompute_jobs SET status = ?, error = ?, updated_timestamp = ? WHERE lang = ? AND word_length = ?",
+                "UPDATE precompute_jobs SET status = ?, error = ?, updated_timestamp = ? "
+                + "WHERE lang = ? AND word_length = ?",
                 (statics.PrecomputeStatus.FAILED.value, error, time.time(), lang, word_length),
             )
             return self._claim_next_queued()
@@ -306,7 +325,8 @@ class PrecomputeJobStore:
         """
         with self.lock:
             row = self.db.execute(
-                "SELECT status, fraction_done, eta_seconds, error, created_timestamp FROM precompute_jobs "
+                "SELECT status, fraction_done, eta_seconds, error, created_timestamp "
+                + "FROM precompute_jobs "
                 + "WHERE lang = ? AND word_length = ?",
                 (lang, word_length),
             ).fetchone()
@@ -348,7 +368,8 @@ class PrecomputeJobStore:
 
         with self.lock:
             row = self.db.execute(
-                "SELECT lang, word_length, fraction_done, eta_seconds, updated_timestamp FROM precompute_jobs "
+                "SELECT lang, word_length, fraction_done, eta_seconds, updated_timestamp "
+                + "FROM precompute_jobs "
                 + "WHERE status = ? LIMIT 1",
                 (statics.PrecomputeStatus.RUNNING.value,),
             ).fetchone()
@@ -373,7 +394,7 @@ class PrecomputeJobStore:
     def reclaim_stale_running(self) -> tuple[str, int] | None:
         """Detect a stale RUNNING row, mark it failed, and promote the next queued job if any.
 
-        A worker that crashes mid-build never reaches `models.run_precompute_job`'s
+        A worker that crashes mid-build never reaches `precompute_jobs.run_precompute_job`'s
         except block, so `mark_failed`/`_claim_next_queued` are never called for
         it - without this method, that row stays 'running' forever (frozen
         progress, per `get_status`), and anything queued behind it stays
@@ -381,7 +402,7 @@ class PrecomputeJobStore:
 
         This store has no ability to actually *run* a promoted job itself
         (it's just SQLite state) - the caller is responsible for scheduling
-        `models.run_precompute_job` for whatever `(lang, word_length)` this
+        `precompute_jobs.run_precompute_job` for whatever `(lang, word_length)` this
         returns. Both the `/precompute` route and the `/precompute_progress`
         SSE loop call this, so as long as at least one client has either open,
         a stuck queue gets noticed and restarted within one stale-check cycle.
@@ -394,7 +415,7 @@ class PrecomputeJobStore:
         """
         now = time.time()
 
-        with self.lock, self.db:
+        with self.lock, sqlite_utils.transaction(self.db):
             row = self.db.execute(
                 "SELECT lang, word_length, updated_timestamp FROM precompute_jobs WHERE status = ?",
                 (statics.PrecomputeStatus.RUNNING.value,),
@@ -406,7 +427,7 @@ class PrecomputeJobStore:
             if not self._is_stale(updated_timestamp, now):
                 return None
 
-            _ = self.db.execute(
+            reclaimed = self.db.execute(
                 "UPDATE precompute_jobs SET status = ?, error = ?, updated_timestamp = ? "
                 + "WHERE lang = ? AND word_length = ? AND status = ?",
                 (
@@ -417,7 +438,10 @@ class PrecomputeJobStore:
                     word_length,
                     statics.PrecomputeStatus.RUNNING.value,
                 ),
-            )
+            ).rowcount
+            # Only the caller that actually failed the stale job hands the queue on.
+            if reclaimed == 0:
+                return None
 
             return self._claim_next_queued()
 
@@ -436,19 +460,15 @@ class PrecomputeJobStore:
         Returns:
             int: Number of rows deleted.
         """
-        now = time.time()
-
-        with self.lock, self.db:
+        with self.lock:
             return sqlite_utils.delete_older_than(
                 self.db,
                 "precompute_jobs",
                 "updated_timestamp",
                 retention_seconds,
-                now,
-                extra_where=" AND status IN (?, ?)",
-                extra_params=(
-                    statics.PrecomputeStatus.DONE.value,
-                    statics.PrecomputeStatus.FAILED.value,
+                extra_condition=(
+                    " AND status IN (?, ?)",
+                    (statics.PrecomputeStatus.DONE.value, statics.PrecomputeStatus.FAILED.value),
                 ),
             )
 

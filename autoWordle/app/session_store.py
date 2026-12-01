@@ -23,7 +23,6 @@ import json
 import logging
 import pathlib
 import sqlite3
-import time
 from threading import Lock
 
 from autoWordle.app import models, schemas
@@ -129,13 +128,13 @@ class SessionStore:
         Args:
             session (models.GameSession): Session to persist.
         """
-        with self.lock, self.db:
+        with self.lock:
             self._insert_row(self._build_row(session))
 
     def save_if_under_limit(self, session: models.GameSession, max_sessions: int) -> bool:
         """Persist a *new* session, but only if the current count is under `max_sessions`.
 
-        Counting and inserting happen inside one held lock, unlike a separate
+        Counting and inserting run in one transaction under the held lock, unlike a separate
         `count()` call followed by `save()` - the previous pattern was a
         check-then-act race where two concurrent requests could both observe
         a count under the cap before either had inserted, letting the cap be
@@ -149,7 +148,7 @@ class SessionStore:
             bool: `True` if the session was saved, `False` if the cap was
             already reached (session is NOT persisted in that case).
         """
-        with self.lock, self.db:
+        with self.lock, sqlite_utils.transaction(self.db):
             current_count = self.db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
             if current_count >= max_sessions:
                 return False
@@ -225,7 +224,7 @@ class SessionStore:
         Args:
             session_uuid (str): Session to delete.
         """
-        with self.lock, self.db:
+        with self.lock:
             _ = self.db.execute("DELETE FROM sessions WHERE session_uuid = ?", (session_uuid,))
 
     def count(self) -> int:
@@ -246,11 +245,9 @@ class SessionStore:
         Returns:
             int: Number of sessions deleted.
         """
-        now = int(time.time())
-
-        with self.lock, self.db:
+        with self.lock:
             return sqlite_utils.delete_older_than(
-                self.db, "sessions", "last_active_timestamp", ttl_seconds, now
+                self.db, "sessions", "last_active_timestamp", ttl_seconds
             )
 
     def close(self) -> None:

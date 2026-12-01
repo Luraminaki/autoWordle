@@ -26,14 +26,17 @@ serving reads during gameplay.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-import _thread
 import logging
-import pathlib
 import sqlite3
-from collections.abc import Iterable
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from autoWordle.modules import sqlite_utils
+
+if TYPE_CHECKING:
+    import _thread
+    import pathlib
+    from collections.abc import Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +46,8 @@ class CacheDB:
 
     def __init__(
         self,
-        db_file_path: str | pathlib.Path,
-        patterns: Iterable[int] = (),
+        db_file_path: "str | pathlib.Path",
+        patterns: "Iterable[int]" = (),
         build_mode: bool = False,
     ) -> None:
         """Open (creating if needed) the cache database.
@@ -82,10 +85,12 @@ class CacheDB:
             _ = self.db.execute("PRAGMA temp_store=MEMORY")
             _ = self.db.execute("PRAGMA cache_size=-20000")  # ~20 MB page cache, negative = KB
 
-            with self.db:
+            # One transaction, not one per table: up to 3**word_length tables.
+            with sqlite_utils.transaction(self.db):
                 for pattern in patterns:
                     _ = self.db.execute(
-                        f'CREATE TABLE IF NOT EXISTS "{int(pattern)}" (guess INTEGER NOT NULL, word INTEGER NOT NULL)'
+                        f'CREATE TABLE IF NOT EXISTS "{int(pattern)}" ('
+                        + "guess INTEGER NOT NULL, word INTEGER NOT NULL)"
                     )
 
     def finish_build(self) -> None:
@@ -102,7 +107,7 @@ class CacheDB:
         read it, until this one closes entirely. Only meaningful to call
         right after a `build_mode=True` build; harmless otherwise.
         """
-        with self.lock, self.db:
+        with self.lock:
             _ = self.db.execute("PRAGMA locking_mode=NORMAL")
             _ = self.db.execute("PRAGMA journal_mode=WAL")
             _ = self.db.execute("PRAGMA synchronous=NORMAL")
@@ -127,23 +132,7 @@ class CacheDB:
             logger.warning("Refusing to INSERT mismatched/empty entries for pattern %s", pattern)
             return False
 
-        try:
-            with self.lock, self.db:
-                # zip(..., strict=True) passed directly: executemany iterates
-                # its second argument lazily, so wrapping it in list() first
-                # would only force a full upfront materialization for no
-                # benefit - the strict-length check still fires during that
-                # same lazy iteration either way.
-                _ = self.db.executemany(
-                    f'INSERT INTO "{int(pattern)}" (guess, word) VALUES (?, ?)',
-                    zip(guess, word, strict=True),
-                )
-
-        except Exception:
-            logger.exception("Failed to INSERT entries for pattern %s", pattern)
-            return False
-
-        return True
+        return self.add_entries_batch({pattern: (guess, word)})
 
     def add_entries_batch(self, entries: dict[int, tuple[list[int], list[int]]]) -> bool:
         """Insert several patterns' `(guess, word)` pairs in a single transaction.
@@ -152,19 +141,20 @@ class CacheDB:
         would) means as many commits as there are patterns in `entries` -
         for a real word list flushed in batches, that's thousands of
         transactions where one would do. Bulk callers (e.g. `helpers`'s
-        streaming compendium builder) should use this instead.
+        streaming compendium builder) should use this instead. The batch is
+        all-or-nothing: a failed insert rolls back the whole batch.
 
         Args:
-            entries (dict[int, tuple[list[int], list[int]]]): Pattern (packed int) -> `(guesses, words)`, aligned
-                lists. Every pattern must already have a table (see
-                `patterns` in `__init__`).
+            entries (dict[int, tuple[list[int], list[int]]]): Pattern (packed int) ->
+                `(guesses, words)`, aligned lists. Every pattern must already have
+                a table (see `patterns` in `__init__`).
 
         Returns:
             bool: `True` on success (a mismatched/empty entry for one
             pattern is skipped with a warning, not treated as failure).
         """
         try:
-            with self.lock, self.db:
+            with self.lock, sqlite_utils.transaction(self.db):
                 for pattern, (guess, word) in entries.items():
                     if not guess or len(guess) != len(word):
                         logger.warning(
@@ -172,12 +162,14 @@ class CacheDB:
                         )
                         continue
 
+                    # zip(..., strict=True) passed directly: executemany iterates
+                    # it lazily, so no upfront list is materialized.
                     _ = self.db.executemany(
                         f'INSERT INTO "{int(pattern)}" (guess, word) VALUES (?, ?)',
                         zip(guess, word, strict=True),
                     )
 
-        except Exception:
+        except sqlite3.Error:
             logger.exception("Failed to INSERT batched entries")
             return False
 
@@ -203,7 +195,7 @@ class CacheDB:
             logger.debug("No table for pattern %s (never occurred in the source pool)", pattern)
             return []
 
-        except Exception:
+        except sqlite3.Error:
             logger.exception("Failed to SELECT entries for pattern %s", pattern)
             return []
 
@@ -238,7 +230,7 @@ class CacheDB:
             logger.debug("No table for pattern %s (never occurred in the source pool)", pattern)
             return []
 
-        except Exception:
+        except sqlite3.Error:
             logger.exception("Failed to SELECT entries for pattern %s and guess %s", pattern, guess)
             return []
 
