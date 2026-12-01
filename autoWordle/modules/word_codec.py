@@ -11,16 +11,19 @@ mechanics stay separate from the higher-level per-language orchestration.
 
 import csv
 import logging
-import pathlib
+from typing import TYPE_CHECKING
 
 import unidecode
 
-from autoWordle.modules.computing import Tord, WordsInformation
+if TYPE_CHECKING:
+    import pathlib
+
+    from autoWordle.modules.computing import Tord, WordsInformation
 
 logger = logging.getLogger(__name__)
 
 
-def tord_from_int(txt: int, word_length: int, units: int = 100) -> Tord:
+def tord_from_int(txt: int, word_length: int, units: int = 100) -> "Tord":
     """Unpack a base-`units`-encoded int back into a shifted-ordinal word tuple.
 
     Args:
@@ -40,7 +43,7 @@ def tord_from_int(txt: int, word_length: int, units: int = 100) -> Tord:
     return tuple(res)
 
 
-def tord_to_int(tord: Tord, units: int = 100) -> int:
+def tord_to_int(tord: "Tord", units: int = 100) -> int:
     """Pack a shifted-ordinal word tuple into a single base-`units` int.
 
     Args:
@@ -58,7 +61,7 @@ def tord_to_int(tord: Tord, units: int = 100) -> int:
     return acc
 
 
-def get_words_list(path: pathlib.Path, word_length: int, shift: int) -> set[Tord]:
+def get_words_list(path: "pathlib.Path", word_length: int, shift: int) -> set["Tord"]:
     """Load every `word_length`-letter word from a word list file.
 
     Args:
@@ -84,7 +87,9 @@ def get_words_list(path: pathlib.Path, word_length: int, shift: int) -> set[Tord
     return words
 
 
-def get_data_paths(words_file: pathlib.Path, word_length: int) -> tuple[pathlib.Path, pathlib.Path]:
+def get_data_paths(
+    words_file: "pathlib.Path", word_length: int
+) -> tuple["pathlib.Path", "pathlib.Path"]:
     """Derive this word list's precomputed sidecar file paths for a given word length.
 
     Args:
@@ -94,44 +99,51 @@ def get_data_paths(words_file: pathlib.Path, word_length: int) -> tuple[pathlib.
     Returns:
         tuple[pathlib.Path, pathlib.Path]: `(cache_file, words_information_file)`.
     """
-    cache_path = str(words_file).replace(
-        words_file.name, f"{words_file.stem}_{word_length}_compendium.sqlite"
+    # `with_name`, not a string replace over the whole path: the file name can
+    # also occur in a parent directory's name (e.g. `en.txt/en.txt`).
+    cache_file = words_file.expanduser().with_name(
+        f"{words_file.stem}_{word_length}_compendium.sqlite"
     )
-    cache_file = pathlib.Path(cache_path).expanduser()
-
-    words_information_path = str(words_file).replace(
-        words_file.name, f"{words_file.stem}_{word_length}_info.csv"
+    words_information_file = words_file.expanduser().with_name(
+        f"{words_file.stem}_{word_length}_info.csv"
     )
-    words_information_file = pathlib.Path(words_information_path).expanduser()
 
     return cache_file, words_information_file
 
 
 def save_words_information(
-    path: pathlib.Path, words_information: WordsInformation, shift: int
+    path: "pathlib.Path", words_information: "WordsInformation", shift: int
 ) -> None:
-    """Persist an entropy ranking to a CSV sidecar file.
+    """Persist an entropy ranking to a CSV sidecar file, atomically.
+
+    The CSV is what marks solver data as available (another worker may load it
+    as soon as it exists), so it is written to a temporary file next to `path`
+    and moved into place in one step: a reader never sees a partial file, and
+    a crash mid-write leaves no `path` at all.
 
     Args:
         path (pathlib.Path): Destination CSV file (overwritten if it exists).
         words_information (WordsInformation): Words ranked by entropy.
         shift (int): Ordinal shift used to decode letters back to characters.
     """
-    path.unlink(missing_ok=True)
+    partial = path.with_name(f"{path.name}.partial")
 
     # `newline=''` is required by the stdlib csv module whenever it does the
     # line-ending writing itself: without it, Python's universal-newline text
     # mode also translates the `\n` inside csv.writer's own `\r\n` terminator
     # on Windows, doubling every row separator into `\r\r\n` - `csv.reader`
     # then chokes on the resulting blank rows.
-    with path.open("a", encoding="utf-8", newline="") as fp:
+    with partial.open("w", encoding="utf-8", newline="") as fp:
         writer = csv.writer(fp)
+        writer.writerows(
+            ["".join(chr(letter + shift) for letter in word), entropy]
+            for word, entropy in words_information
+        )
 
-        for word, entropy in words_information:
-            writer.writerow(["".join(chr(letter + shift) for letter in word), entropy])
+    _ = partial.replace(path)
 
 
-def load_words_information(path: pathlib.Path, shift: int) -> WordsInformation:
+def load_words_information(path: "pathlib.Path", shift: int) -> "WordsInformation":
     """Load a previously persisted entropy ranking from a CSV sidecar file.
 
     Args:

@@ -72,13 +72,17 @@ class ProgressReporter:
         """Report `done` steps out of `total` if the reporting interval has elapsed.
 
         Each step is assumed to cost about the same, so the ETA is a linear
-        extrapolation of the elapsed time.
+        extrapolation of the elapsed time. The last step is always reported
+        when there is a callback: a long build chains several phases, and that
+        report is the heartbeat bridging one phase into the next.
 
         Args:
             done (int): Steps completed so far.
         """
         now = time.perf_counter()
-        if now - self.last_report < PROGRESS_INTERVAL_SECONDS:
+        due = now - self.last_report >= PROGRESS_INTERVAL_SECONDS
+        finished = done >= self.total and self.callback is not None
+        if not (due or finished):
             return
 
         elapsed = now - self.start

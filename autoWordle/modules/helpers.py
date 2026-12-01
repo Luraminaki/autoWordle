@@ -190,6 +190,28 @@ class LangLauncher:
         return solver.sort_by_entropy(ranking, self.words)
 
 
+def _discovered_lengths(lang: str, exhaustive_files: list[pathlib.Path]) -> set[int]:
+    """Word lengths that have a completed ranking (`<lang>_<length>_info.csv`) for `lang`.
+
+    The stem is split from the right, so a language whose own name holds an
+    underscore (`en_gb`) parses, and compared whole, so `en` doesn't claim
+    `ten_6_info.csv`.
+
+    Args:
+        lang (str): Language stem (the word list's file stem).
+        exhaustive_files (list[pathlib.Path]): `*_info.csv` markers found in the data folder.
+
+    Returns:
+        set[int]: The word lengths precomputed for `lang`.
+    """
+    lengths: set[int] = set()
+    for exhaustive_file in exhaustive_files:
+        file_lang, _, length = exhaustive_file.stem.removesuffix("_info").rpartition("_")
+        if file_lang == lang and length.isdecimal():
+            lengths.add(int(length))
+    return lengths
+
+
 def init_lang_app_data(
     lang_files: list[pathlib.Path],
     exhaustive_files: list[pathlib.Path],
@@ -240,11 +262,7 @@ def init_lang_app_data(
             "pre_computed": {},
         }
 
-        discovered_lengths = {
-            int(exhaustive_file.stem.split("_")[1])
-            for exhaustive_file in exhaustive_files
-            if lang_file.stem in exhaustive_file.stem
-        }
+        discovered_lengths = _discovered_lengths(lang_file.stem, exhaustive_files)
 
         for word_length in discovered_lengths | set(default_word_lengths):
             pre_computed = {

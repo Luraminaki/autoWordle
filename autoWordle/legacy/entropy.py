@@ -9,10 +9,18 @@ multiprocessing machinery needed to compute it fast over large word pools.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import dataclasses
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import cpu_count
+from typing import TYPE_CHECKING
 
-from autoWordle.modules.computing import Tord, WordCounterByPattern, WordsInformation, safe_log2
+from autoWordle.modules import solver
+from autoWordle.modules.computing import safe_log2
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from autoWordle.modules.computing import Tord, WordCounterByPattern, WordsInformation
 
 # Below this many candidate guesses, computing entropy serially (a plain loop
 # in the current process) beats spinning up a ProcessPoolExecutor - benchmarked
@@ -27,7 +35,7 @@ _SERIAL_THRESHOLD = 2000
 
 
 def compute_word_entropy(
-    word: Tord, word_counter_by_pattern: WordCounterByPattern, nbr_words: int
+    word: "Tord", word_counter_by_pattern: "WordCounterByPattern", nbr_words: int
 ) -> float:
     """Compute the Shannon entropy (in bits) of guessing `word` against a pool.
 
@@ -48,27 +56,33 @@ def compute_word_entropy(
     return entropy
 
 
+@dataclasses.dataclass
+class _WorkerState:
+    """A `ProcessPoolExecutor` worker's (large, read-only) shared state."""
+
+    word_counter_by_pattern: "WordCounterByPattern" = dataclasses.field(default_factory=dict)
+    nbr_words: int = 0
+
+
 # Populated once per worker process by `_entropy_worker_init` and read by
 # `_entropy_worker`, instead of passing `word_counter_by_pattern` through a
 # `multiprocessing.Manager` proxy (which round-trips every dict write through
 # a manager server process - much slower than returning plain values).
-_worker_word_counter_by_pattern: WordCounterByPattern = {}
-_worker_nbr_words: int = 0
+_WORKER_STATE = _WorkerState()
 
 
-def _entropy_worker_init(word_counter_by_pattern: WordCounterByPattern, nbr_words: int) -> None:
+def _entropy_worker_init(word_counter_by_pattern: "WordCounterByPattern", nbr_words: int) -> None:
     """Initialize a `ProcessPoolExecutor` worker with its (large, read-only) shared state.
 
     Args:
         word_counter_by_pattern (WordCounterByPattern): Pattern -> {guess: occurrence count}.
         nbr_words (int): Total number of words in the pool being ranked.
     """
-    global _worker_word_counter_by_pattern, _worker_nbr_words
-    _worker_word_counter_by_pattern = word_counter_by_pattern
-    _worker_nbr_words = nbr_words
+    _WORKER_STATE.word_counter_by_pattern = word_counter_by_pattern
+    _WORKER_STATE.nbr_words = nbr_words
 
 
-def _entropy_worker(word: Tord) -> tuple[Tord, float]:
+def _entropy_worker(word: "Tord") -> "tuple[Tord, float]":
     """Compute one word's entropy against this worker's shared state.
 
     Args:
@@ -77,17 +91,20 @@ def _entropy_worker(word: Tord) -> tuple[Tord, float]:
     Returns:
         tuple[Tord, float]: `(word, entropy)`.
     """
-    return word, compute_word_entropy(word, _worker_word_counter_by_pattern, _worker_nbr_words)
+    return word, compute_word_entropy(
+        word, _WORKER_STATE.word_counter_by_pattern, _WORKER_STATE.nbr_words
+    )
 
 
 def _rank_words_by_entropy_serial(
-    pool_words: set[Tord], word_counter_by_pattern: WordCounterByPattern, nbr_words: int
-) -> WordsInformation:
+    pool_words: set["Tord"], word_counter_by_pattern: "WordCounterByPattern", nbr_words: int
+) -> "WordsInformation":
     """Rank every word in a pool by its entropy, in the current process - no worker pool.
 
     Args:
         pool_words (set[Tord]): Candidate words to rank as guesses.
-        word_counter_by_pattern (WordCounterByPattern): Pre-built pattern -> {guess: occurrence count}.
+        word_counter_by_pattern (WordCounterByPattern): Pre-built pattern ->
+            {guess: occurrence count}.
         nbr_words (int): Size of the target pool the entropy probabilities are computed against.
 
     Returns:
@@ -101,17 +118,18 @@ def _rank_words_by_entropy_serial(
 
 
 def rank_words_by_entropy(
-    pool_words: set[Tord],
-    word_counter_by_pattern: WordCounterByPattern,
+    pool_words: set["Tord"],
+    word_counter_by_pattern: "WordCounterByPattern",
     threads: int = 0,
     nbr_words: int | None = None,
-) -> WordsInformation:
+    progress_callback: "Callable[[float, float], None] | None" = None,
+) -> "WordsInformation":
     """Rank every word in a pool by its entropy against a target pool.
 
     Args:
         pool_words (set[Tord]): Candidate words to rank as guesses.
-        word_counter_by_pattern (WordCounterByPattern): Pre-built pattern -> {guess: occurrence count}.
-            Callers that already have this (e.g. `helpers`'s streaming
+        word_counter_by_pattern (WordCounterByPattern): Pre-built pattern ->
+            {guess: occurrence count}. Callers that already have this (e.g. `helpers`'s streaming
             precomputation, which builds it directly without ever
             materializing a full `PatternCompendium`) should call this
             directly instead of `legacy_compendium.compute_words_information`.
@@ -124,6 +142,9 @@ def rank_words_by_entropy(
             targets (every caller before the full-dictionary-vs-narrowed-pool
             fallback in `wordle.py`) - pass this explicitly when `pool_words`
             (guesses) and the actual target pool are different sets.
+        progress_callback (Callable[[float, float], None] | None): Forwarded to a
+            `solver.ProgressReporter` advanced as results come in - the
+            precompute heartbeat during this otherwise silent phase.
 
     Returns:
         WordsInformation: `(word, entropy)` pairs sorted by entropy, descending.
@@ -138,12 +159,18 @@ def rank_words_by_entropy(
         threads = cpu_count()
 
     chunksize = max(1, len(pool_words) // (threads * 4) or 1)
+    reporter = solver.ProgressReporter(
+        "Ranking words by entropy", len(pool_words), progress_callback
+    )
+    results: WordsInformation = []
 
     with ProcessPoolExecutor(
         max_workers=threads,
         initializer=_entropy_worker_init,
         initargs=(word_counter_by_pattern, nbr_words),
     ) as executor:
-        results = list(executor.map(_entropy_worker, pool_words, chunksize=chunksize))
+        for result in executor.map(_entropy_worker, pool_words, chunksize=chunksize):
+            results.append(result)
+            reporter.advance(len(results))
 
     return sorted(results, key=lambda x: x[1], reverse=True)

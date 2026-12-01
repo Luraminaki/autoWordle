@@ -36,7 +36,7 @@ def build_cache(
     pass over the word pool is needed first to know which tables to create.
 
     Args:
-        path (pathlib.Path): SQLite cache file path (must not exist yet).
+        path (pathlib.Path): SQLite cache file path, replaced if it exists.
         words (set[Tord]): The language's words.
         progress_callback (Callable[[float, float], None] | None): Forwarded to
             `vectorized_compendium.stream_pattern_compendium_to_cache`.
@@ -47,6 +47,9 @@ def build_cache(
         way (the input of the entropy ranking).
     """
     logger.info("Building cache compendium...")
+    # A build that died midway leaves a partial cache behind: start from
+    # scratch, or its rows would be duplicated and `open_cache` would trust it.
+    path.unlink(missing_ok=True)
     word_length = len(next(iter(words)))
     patterns = [
         word_codec.tord_to_int(pattern, 10) for pattern in statics.pattern_permutations(word_length)
@@ -97,16 +100,19 @@ def build_and_rank(
     """Build the pattern cache for `words` and rank them by entropy from its counts.
 
     Args:
-        path (pathlib.Path): SQLite cache file path (must not exist yet).
+        path (pathlib.Path): SQLite cache file path, replaced if it exists.
         words (set[Tord]): The language's words.
-        progress_callback (Callable[[float, float], None] | None): Forwarded to `build_cache`.
+        progress_callback (Callable[[float, float], None] | None): Forwarded to
+            `build_cache` and to the entropy ranking that follows it.
 
     Returns:
         tuple[compendium_cache.CacheDB, WordsInformation]: The cache, and the
         words ranked by entropy (self-pairs excluded, as the cache stores them).
     """
     cache, word_counter_by_pattern = build_cache(path, words, progress_callback)
-    return cache, entropy.rank_words_by_entropy(words, word_counter_by_pattern)
+    return cache, entropy.rank_words_by_entropy(
+        words, word_counter_by_pattern, progress_callback=progress_callback
+    )
 
 
 def matching_words(cache: compendium_cache.CacheDB, guess: "Tord", pattern: "Tord") -> "set[Tord]":
