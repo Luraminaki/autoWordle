@@ -14,7 +14,7 @@ _DEFAULT_BACKUP_COUNT = 5
 
 
 def reset_logging() -> None:
-    """Remove every handler/filter from the root logger.
+    """Remove (and close) every handler/filter of the root logger.
 
     Called before (re)configuring logging, so repeated calls - e.g. across
     test runs, or a script that gets imported more than once - don't stack
@@ -23,6 +23,9 @@ def reset_logging() -> None:
     root = logging.getLogger()
     for handler in root.handlers[:]:
         root.removeHandler(handler)
+        # Removing a handler doesn't close it: a file handler would keep its
+        # log file open for the life of the process.
+        handler.close()
     for log_filter in root.filters[:]:
         root.removeFilter(log_filter)
 
@@ -53,7 +56,8 @@ def configure_logging(
 
     Args:
         log_file_stem (str): Stem for the rotating log file (`<stem>.<pid>.log`, `.log.1`, ...).
-        level (int | str): Logging level for the root logger, as an int or a level name (e.g. `"INFO"`).
+        level (int | str): Logging level for the root logger, as an int or a level
+            name (e.g. `"INFO"`).
         max_bytes (int): Size a log file may reach before it rotates.
         backup_count (int): Number of rotated log files to keep.
     """
@@ -61,7 +65,8 @@ def configure_logging(
 
     logging.basicConfig(
         level=level,
-        format="[%(asctime)s] [%(process)s] [%(name)s] [%(levelname)s]: %(funcName)s -- %(message)s",
+        format="[%(asctime)s] [%(process)s] [%(name)s] [%(levelname)s]: "
+        + "%(funcName)s -- %(message)s",
         handlers=[
             RotatingFileHandler(
                 f"{log_file_stem}.{os.getpid()}.log",

@@ -83,3 +83,13 @@ def test_configure_logging_is_idempotent(tmp_path: pathlib.Path, monkeypatch: Ma
     assert len(logging.getLogger().handlers) == 2
 
     logging_utils.reset_logging()
+
+
+def test_reset_logging_closes_the_removed_handlers(tmp_path: pathlib.Path) -> None:
+    """A removed file handler releases its file instead of leaking it."""
+    handler = logging.FileHandler(tmp_path / "leak.log", encoding="utf-8")
+    logging.getLogger().addHandler(handler)
+
+    logging_utils.reset_logging()
+
+    assert handler.stream is None
