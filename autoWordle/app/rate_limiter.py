@@ -26,13 +26,15 @@ class RateLimiter:
 
         Args:
             limit (int): Maximum allowed hits per key within `window_seconds`.
-            window_seconds (float): Sliding window size, in seconds.
+            window_seconds (float): Sliding window size, in seconds. Measured on
+                the monotonic clock, so a wall-clock step (NTP, manual change) can neither
+                lock a client out nor reset its budget.
         """
         self.limit: int = limit
         self.window_seconds: float = window_seconds
         self.lock: Lock = Lock()
         self._hits: dict[str, deque[float]] = defaultdict(deque)
-        self._last_sweep: float = time.time()
+        self._last_sweep: float = time.monotonic()
 
     def allow(self, key: str) -> bool:
         """Record a hit for `key` and report whether it's within the limit.
@@ -45,14 +47,14 @@ class RateLimiter:
             `False` if `key` is already at its limit within the window (the
             hit is not recorded).
         """
-        now = time.time()
+        now = time.monotonic()
 
         with self.lock:
             self._sweep_if_due(now)
 
             hits = self._hits[key]
             while hits and (now - hits[0]) > self.window_seconds:
-                hits.popleft()
+                _ = hits.popleft()
 
             if len(hits) >= self.limit:
                 return False

@@ -37,7 +37,7 @@ def test_allow_tracks_keys_independently() -> None:
 def test_allow_window_slides(monkeypatch: pytest.MonkeyPatch) -> None:
     limiter = rate_limiter.RateLimiter(limit=1, window_seconds=10.0)
     now = [1000.0]
-    monkeypatch.setattr(rate_limiter.time, "time", lambda: now[0])
+    monkeypatch.setattr(rate_limiter.time, "monotonic", lambda: now[0])
 
     assert limiter.allow("client-a") is True
     assert limiter.allow("client-a") is False  # still within the 10s window
@@ -51,7 +51,7 @@ def test_abandoned_keys_are_swept_after_a_window(monkeypatch: pytest.MonkeyPatch
     # leave a permanent dict entry for the life of the process - only a key
     # that gets looked up again ever had its own deque trimmed.
     now = [1000.0]
-    monkeypatch.setattr(rate_limiter.time, "time", lambda: now[0])
+    monkeypatch.setattr(rate_limiter.time, "monotonic", lambda: now[0])
     limiter = rate_limiter.RateLimiter(limit=5, window_seconds=10.0)
 
     assert limiter.allow("client-a") is True
@@ -70,7 +70,7 @@ def test_sweep_does_not_remove_keys_still_within_their_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [1000.0]
-    monkeypatch.setattr(rate_limiter.time, "time", lambda: now[0])
+    monkeypatch.setattr(rate_limiter.time, "monotonic", lambda: now[0])
     limiter = rate_limiter.RateLimiter(limit=5, window_seconds=10.0)
 
     assert limiter.allow("client-a") is True  # now=1000.0
