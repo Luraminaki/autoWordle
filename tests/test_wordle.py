@@ -162,7 +162,7 @@ def test_best_guesses_escapes_same_family_trap(tmp_path: pathlib.Path) -> None:
 
 
 def test_best_guesses_falls_back_to_pool_above_size_threshold(tmp_path: pathlib.Path) -> None:
-    # Above `wordle._FULL_SCAN_POOL_THRESHOLD`, best_guesses should just be
+    # Above `wordle.FULL_SCAN_POOL_THRESHOLD`, best_guesses should just be
     # the pool-only ranking (the expensive full-dictionary scan is gated off).
     # Needs a bigger synthetic list than mini.txt (only 20 words) to clear the
     # threshold (50): generate 60 words from letters a-j, plus one guess word
@@ -178,14 +178,14 @@ def test_best_guesses_falls_back_to_pool_above_size_threshold(tmp_path: pathlib.
     launcher = helpers.LangLauncher(words_file, compute_best_opening=True, word_length=5)
     game = wordle.Wordle(launcher)
 
-    assert len(game.pool_words) > wordle._FULL_SCAN_POOL_THRESHOLD  # pyright: ignore[reportPrivateUsage]
+    assert len(game.pool_words) > wordle.FULL_SCAN_POOL_THRESHOLD
 
     shift = launcher.shift
     guess = tuple(ord(letter) - shift for letter in "vwxyz")
     pattern = computing.compute_pattern(guess=guess, word=next(iter(game.pool_words)))
     result = game.submit_guess_and_pattern(guess, pattern)
 
-    assert len(game.pool_words) > wordle._FULL_SCAN_POOL_THRESHOLD  # pyright: ignore[reportPrivateUsage]
+    assert len(game.pool_words) > wordle.FULL_SCAN_POOL_THRESHOLD
     assert game.best_guesses == result
 
 

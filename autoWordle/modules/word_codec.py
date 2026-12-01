@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Offset subtracted from a letter's ordinal to encode it: `a` becomes 10, `z` 35, so every
+#: letter packs as two decimal digits (see `tord_to_int`).
+LETTER_SHIFT = ord("a") - 10
+
 
 def tord_from_int(txt: int, word_length: int, units: int = 100) -> "Tord":
     """Unpack a base-`units`-encoded int back into a shifted-ordinal word tuple.

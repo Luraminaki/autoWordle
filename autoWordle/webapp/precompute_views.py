@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """FastAPI routes building solver data: trigger a precompute job, stream its progress.
 
-Shares `api_views`' state (sources, stores, rate limiters), always read
-through the module so tests can swap it. `precompute` is a plain `def` (run
-in FastAPI's thread pool); the SSE stream is `async`.
+Shares `api_views`' rate limits and helpers, and its injected
+`app_state.AppState`. `precompute` is a plain `def` (run in FastAPI's thread
+pool); the SSE stream is `async`.
 
 @author: Luraminaki
 @rules: https://en.wikipedia.org/wiki/Wordle
@@ -14,24 +14,22 @@ import json
 import logging
 from typing import TYPE_CHECKING, Annotated
 
-# FastAPI resolves `BackgroundTasks` annotations at runtime to inject the
-# object, so it can't move under TYPE_CHECKING.
-from fastapi import APIRouter, BackgroundTasks, Depends, Query  # noqa: TC002  # see above
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from fastapi.responses import StreamingResponse
 
 from autoWordle.app import precompute_jobs, precompute_store
 from autoWordle.modules import statics
-from autoWordle.webapp import api_schemas, api_views
+from autoWordle.webapp import api_schemas, api_views, app_state
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 logger = logging.getLogger(__name__)
 
-# Server-side poll interval for the SSE progress stream below - the client
-# never polls (a single long-lived EventSource connection), this is only how
-# often the generator re-reads the shared, multi-worker-safe job store.
-_PROGRESS_POLL_INTERVAL_SECONDS = 1.0
+#: Server-side poll interval for the SSE progress stream below - the client
+#: never polls (a single long-lived EventSource connection), this is only how
+#: often the generator re-reads the shared, multi-worker-safe job store.
+PROGRESS_POLL_INTERVAL_SECONDS = 1.0
 
 route = APIRouter(
     prefix="/api/app", tags=["Precompute"], dependencies=[Depends(api_views.rate_limit_default)]
@@ -40,7 +38,9 @@ route = APIRouter(
 
 @route.post("/precompute", dependencies=[Depends(api_views.rate_limit_precompute)])
 def precompute(
-    request: api_schemas.PrecomputeRequest, background_tasks: BackgroundTasks
+    request: api_schemas.PrecomputeRequest,
+    background_tasks: BackgroundTasks,
+    state: api_views.StateDep,
 ) -> api_schemas.PrecomputeResponse:
     """Trigger (or join) an exhaustive-data build for a language/word length.
 
@@ -53,36 +53,37 @@ def precompute(
     Args:
         request (api_schemas.PrecomputeRequest): Language and word length to build.
         background_tasks (BackgroundTasks): Where the build is scheduled.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.PrecomputeResponse: The job's status and queue position, or the refusal.
     """
     response_type = api_schemas.PrecomputeResponse
-    if not api_views.word_length_allowed(request.word_length):
+    if not api_views.word_length_allowed(state.app_sources.config, request.word_length):
         return api_views.error_response(
             response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE
         )
 
     # Lazily purge finished job rows, or they accumulate forever.
-    _ = api_views.PRECOMPUTE_STORE.prune_finished(precompute_store.FINISHED_RETENTION_SECONDS)
+    _ = state.jobs.prune_finished(precompute_store.FINISHED_RETENTION_SECONDS)
 
     # A crashed worker never marks its own job failed - opportunistically
     # detect and reclaim that here too (not just from the SSE loop below),
     # so a queue stuck behind a dead worker gets a chance to recover even
     # if nobody has an active /precompute_progress connection open.
-    promoted = api_views.PRECOMPUTE_STORE.reclaim_stale_running()
+    promoted = state.jobs.reclaim_stale_running()
     if promoted is not None:
         background_tasks.add_task(
             precompute_jobs.run_precompute_job,
-            api_views.APP_SOURCES,
-            api_views.PRECOMPUTE_STORE,
+            state.app_sources,
+            state.jobs,
             *promoted,
         )
 
     lang = request.lang.lower()
     try:
         result = precompute_jobs.request_precompute(
-            api_views.APP_SOURCES, api_views.PRECOMPUTE_STORE, lang, request.word_length
+            state.app_sources, state.jobs, lang, request.word_length
         )
     except precompute_jobs.PrecomputeNotAllowedError as err:
         return api_views.error_response(response_type, str(err))
@@ -90,8 +91,8 @@ def precompute(
     if result.should_start:
         background_tasks.add_task(
             precompute_jobs.run_precompute_job,
-            api_views.APP_SOURCES,
-            api_views.PRECOMPUTE_STORE,
+            state.app_sources,
+            state.jobs,
             lang,
             request.word_length,
         )
@@ -102,7 +103,9 @@ def precompute(
     )
 
 
-def progress_payload(job: precompute_store.PrecomputeJobStatus) -> dict:
+def progress_payload(
+    job: precompute_store.PrecomputeJobStatus, jobs: precompute_store.PrecomputeJobStore
+) -> dict:
     """Build one SSE payload for a job's current status.
 
     Split out from the generator below so it's a plain function a test can
@@ -112,6 +115,7 @@ def progress_payload(job: precompute_store.PrecomputeJobStatus) -> dict:
 
     Args:
         job (precompute_store.PrecomputeJobStatus): The job to describe.
+        jobs (precompute_store.PrecomputeJobStore): The job store, for the running job.
 
     Returns:
         dict: JSON-serializable payload for this job's SSE event.
@@ -130,7 +134,7 @@ def progress_payload(job: precompute_store.PrecomputeJobStatus) -> dict:
     # real, live progress rather than a static screen indistinguishable from
     # a hang.
     if job.status == statics.PrecomputeStatus.QUEUED:
-        running = api_views.PRECOMPUTE_STORE.get_running_job()
+        running = jobs.get_running_job()
         payload["current_job"] = (
             {
                 "lang": running.lang,
@@ -157,10 +161,13 @@ def _sse_event(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
-async def _progress_events(lang: str, word_length: int) -> "AsyncIterator[str]":
+async def _progress_events(
+    state: app_state.AppState, lang: str, word_length: int
+) -> "AsyncIterator[str]":
     """Yield a job's progress events until it finishes.
 
     Args:
+        state (app_state.AppState): The application state.
         lang (str): Language stem, lowercased.
         word_length (int): Word length.
 
@@ -171,26 +178,26 @@ async def _progress_events(lang: str, word_length: int) -> "AsyncIterator[str]":
         # See PrecomputeJobStore.reclaim_stale_running's docstring - this store
         # can detect a crashed worker's abandoned job but can't run anything
         # itself, so any open SSE connection is what restarts a stuck queue.
-        promoted = api_views.PRECOMPUTE_STORE.reclaim_stale_running()
+        promoted = state.jobs.reclaim_stale_running()
         if promoted is not None:
             _ = asyncio.get_running_loop().run_in_executor(
                 None,
                 precompute_jobs.run_precompute_job,
-                api_views.APP_SOURCES,
-                api_views.PRECOMPUTE_STORE,
+                state.app_sources,
+                state.jobs,
                 *promoted,
             )
 
-        job = api_views.PRECOMPUTE_STORE.get_status(lang, word_length)
+        job = state.jobs.get_status(lang, word_length)
         if job is None:
             yield _sse_event({"status": "not_found"})
             return
 
-        yield _sse_event(progress_payload(job))
+        yield _sse_event(progress_payload(job, state.jobs))
         if job.status in (statics.PrecomputeStatus.DONE, statics.PrecomputeStatus.FAILED):
             return
 
-        await asyncio.sleep(_PROGRESS_POLL_INTERVAL_SECONDS)
+        await asyncio.sleep(PROGRESS_POLL_INTERVAL_SECONDS)
 
 
 async def _guarded_events(events: "AsyncIterator[str]") -> "AsyncIterator[str]":
@@ -228,23 +235,25 @@ async def _single_event(payload: dict) -> "AsyncIterator[str]":
 async def precompute_progress(
     lang: Annotated[str, Query(min_length=1, max_length=api_schemas.MAX_LANG_LENGTH)],
     word_length: int,
+    state: api_views.StateDep,
 ) -> StreamingResponse:
     """Stream live progress for a precompute job via Server-Sent Events until it finishes.
 
     The client holds a single `EventSource` connection and never polls;
     the polling happens server-side against the shared, multi-worker-safe
-    `api_views.PRECOMPUTE_STORE` (see its module docstring) to feed this stream.
+    job store (see `precompute_store`'s module docstring) to feed this stream.
 
     Args:
         lang (str): Language stem.
         word_length (int): Word length.
+        state (app_state.AppState): The application state.
 
     Returns:
         StreamingResponse: The `text/event-stream` of progress events.
     """
-    if not api_views.word_length_allowed(word_length):
+    if not api_views.word_length_allowed(state.app_sources.config, word_length):
         refused = {"status": "error", "error": api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE}
         return StreamingResponse(_single_event(refused), media_type="text/event-stream")
 
-    events = _guarded_events(_progress_events(lang.lower(), word_length))
+    events = _guarded_events(_progress_events(state, lang.lower(), word_length))
     return StreamingResponse(events, media_type="text/event-stream")

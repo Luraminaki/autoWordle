@@ -206,7 +206,7 @@ class GuessStats(BaseModel):
     # The single highest-entropy next guess (`wordle.Wordle.best_guesses[0]`) -
     # pool-only while the pool is still large, full-dictionary-vs-current-pool
     # once it's small enough to be worth the extra cost (see
-    # `wordle._FULL_SCAN_POOL_THRESHOLD`). Distinct from `elimination_suggestions`,
+    # `wordle.FULL_SCAN_POOL_THRESHOLD`). Distinct from `elimination_suggestions`,
     # which buckets candidates by unknown-letter coverage for a human to choose
     # between - this is "just tell me the best move" instead.
     best_guess: dict[str, float] | None = None

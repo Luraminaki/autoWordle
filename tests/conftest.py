@@ -1,106 +1,75 @@
 #!/usr/bin/env python3
-"""Shared pytest fixtures: a tiny synthetic app root/word list, and a test API client."""
+"""Shared pytest fixtures: a throwaway app root on the mini list, the app and its test client.
 
-# ==================================================================================================
-import json
-import pathlib
-import shutil
+Nothing here reads or writes the repository's own `config.json` or `data/`:
+every app is built on its test's `tmp_path`, from any working directory.
+"""
+
+import random
+import time
+from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
 
-from autoWordle.app import paths, precompute_store, rate_limiter, session_store, sources
+from autoWordle import main
+from autoWordle.webapp import app_state, precompute_views
+from tests.support import MINI_WORDS_FILE, RANDOM_SEED, FakeClock, write_app_root
 
-# ==================================================================================================
+if TYPE_CHECKING:
+    import pathlib
+    from collections.abc import Iterator
 
-MINI_WORDS_FILE = pathlib.Path(__file__).parent / "data" / "mini.txt"
+    from fastapi import FastAPI
+
+
+@pytest.fixture(autouse=True)
+def seeded_random() -> None:
+    """Seed `random` so every test draws the same target words, whatever the test order."""
+    random.seed(RANDOM_SEED)
 
 
 @pytest.fixture
-def mini_words_file() -> pathlib.Path:
+def mini_words_file() -> "pathlib.Path":
     """Path to the small synthetic 5-letter word list used across tests."""
     return MINI_WORDS_FILE
 
 
 @pytest.fixture(name="test_app_root")
-def test_app_root_fixture(tmp_path: pathlib.Path) -> pathlib.Path:
-    """A throwaway app root (config.json + data/) pointed at the mini word list.
+def test_app_root_fixture(tmp_path: "pathlib.Path") -> "pathlib.Path":
+    """A throwaway app root (`config.json` + data folder) holding only the mini list."""
+    return write_app_root(tmp_path)
 
-    Never touches the real `data/` folder or its multi-hundred-MB precomputed
-    sidecar files - everything here builds fresh, fast, from ~20 words.
-    """
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    _ = shutil.copy(MINI_WORDS_FILE, data_dir / "mini.txt")
 
-    config = {
-        "service_id": "wordle-test",
-        "logging_level": "INFO",
-        "data_folder": "data/",
-        "MAX_SESSIONS": 5,
-        "SESSION_TTL_SECONDS": 1800,
-        "default_word_lengths": [5],
-    }
-    _ = (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+@pytest.fixture(name="app")
+def app_fixture(test_app_root: "pathlib.Path") -> "FastAPI":
+    """The application on `test_app_root`, leaving pytest's logging setup alone."""
+    return main.create_app(test_app_root, setup_logging=False)
 
-    return tmp_path
+
+@pytest.fixture(name="client")
+def client_fixture(app: "FastAPI") -> "Iterator[TestClient]":
+    """A started test client: its state is loaded, and its stores are closed afterwards."""
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture
-def client(test_app_root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> "TestClient":
-    """A `TestClient` for the app, wired to `test_app_root` instead of the real repo data.
+def state(app: "FastAPI", client: TestClient) -> app_state.AppState:
+    """The started app's shared state (stores, sources, rate limiters)."""
+    assert client.app is app
+    return app_state.state_of(app)
 
-    `webapp.api_views` builds its module-level `APP_SOURCES`/`SESSION_STORE`/
-    `PRECOMPUTE_STORE` once at import time; rather than evicting and
-    re-importing `autoWordle.*` (which leaves duplicate module objects
-    around and breaks `ProcessPoolExecutor`'s pickling identity checks for
-    anything already imported by another test module), just swap those
-    globals directly. `SESSION_STORE`/`PRECOMPUTE_STORE` point at throwaway
-    sqlite files under `test_app_root`, never the real ones.
-    `AUTOWORDLE_APP_ROOT` is also set so routes that rebuild sources on
-    every call (`/get_app_sources`) resolve to `test_app_root` too.
-    """
-    # Set before importing `main`: its import-time app setup then reads this
-    # test root's config and words instead of the repository's, and its log
-    # file (relative to the working directory) lands here, not in the repo.
-    monkeypatch.setenv(paths.APP_ROOT_ENV_VAR, str(test_app_root))
-    monkeypatch.chdir(test_app_root)
 
-    # Imported here, after the two lines above, on purpose (see their comment).
-    from autoWordle.main import app  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-    from autoWordle.webapp import (  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-        api_views,
-    )
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """A fake `time.time`: session and job timestamps only move when the test advances it."""
+    fake = FakeClock()
+    monkeypatch.setattr(time, "time", fake)
+    return fake
 
-    test_app_sources = sources.init_app_sources(app_root=test_app_root)
-    monkeypatch.setattr(api_views, "APP_SOURCES", test_app_sources)
-    monkeypatch.setattr(
-        api_views,
-        "SESSION_STORE",
-        session_store.SessionStore(test_app_root / "sessions.sqlite", test_app_sources),
-    )
-    monkeypatch.setattr(
-        api_views,
-        "PRECOMPUTE_STORE",
-        precompute_store.PrecomputeJobStore(test_app_root / "precompute_jobs.sqlite"),
-    )
-    # Fresh limiters per test, same reason as the stores above: the module-level
-    # ones are process-global singletons built once at import time (against the
-    # real config.json's limits, at that), so without this, hit counts would
-    # leak across every test in the suite instead of resetting per test.
-    monkeypatch.setattr(
-        api_views,
-        "DEFAULT_RATE_LIMITER",
-        rate_limiter.RateLimiter(
-            limit=test_app_sources.config.default_rate_limit_per_minute, window_seconds=60.0
-        ),
-    )
-    monkeypatch.setattr(
-        api_views,
-        "PRECOMPUTE_RATE_LIMITER",
-        rate_limiter.RateLimiter(
-            limit=test_app_sources.config.precompute_rate_limit_per_minute, window_seconds=60.0
-        ),
-    )
 
-    return TestClient(app)
+@pytest.fixture
+def instant_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the SSE progress stream poll the job store without waiting."""
+    monkeypatch.setattr(precompute_views, "PROGRESS_POLL_INTERVAL_SECONDS", 0.0)

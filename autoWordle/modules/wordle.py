@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 # that a same-family cluster (e.g. "wight"/"tight"/"night"/"might"/"fight") is
 # actually plausible: comfortably covers the failure range observed in a real
 # 2315-game self-play run (pool sizes 2-9 at the point of failure).
-_FULL_SCAN_POOL_THRESHOLD = 50
+FULL_SCAN_POOL_THRESHOLD = 50
 
 
 @dataclasses.dataclass
@@ -58,7 +58,7 @@ class Wordle:
         # Best next-guess ranking: pool-only entropy while the pool is large
         # (cheap, already what `pool_words_information` is), or full-dictionary
         # entropy against the current pool once it's small enough to be worth
-        # the extra cost (see `_FULL_SCAN_POOL_THRESHOLD`) - set by
+        # the extra cost (see `FULL_SCAN_POOL_THRESHOLD`) - set by
         # `submit_guess_and_pattern`, not `reset()`, since there's nothing
         # meaningful to narrow yet at the start of a fresh game.
         self.best_guesses: computing.WordsInformation = []
@@ -157,9 +157,9 @@ class Wordle:
         # eliminate one candidate per guess), also score every word in the
         # language against the current pool - a word outside the family that
         # tests several of the differentiating letters at once can split it
-        # in one guess instead (see `_FULL_SCAN_POOL_THRESHOLD`).
+        # in one guess instead (see `FULL_SCAN_POOL_THRESHOLD`).
         self.best_guesses = pool_words_information
-        if 1 < len(self.pool_words) <= _FULL_SCAN_POOL_THRESHOLD:
+        if 1 < len(self.pool_words) <= FULL_SCAN_POOL_THRESHOLD:
             self.best_guesses = solver.rank_by_entropy(
                 self.language_launcher.sorted_words, self.pool_words
             )

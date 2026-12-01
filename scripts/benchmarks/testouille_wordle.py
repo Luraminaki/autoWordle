@@ -73,7 +73,7 @@ def run_test(
         # `best_guesses` already reflects the current pool - pool-only entropy
         # while it's still large, full-dictionary-vs-current-pool entropy once
         # it's small enough that a same-family cluster is plausible (see
-        # `wordle._FULL_SCAN_POOL_THRESHOLD`).
+        # `wordle.FULL_SCAN_POOL_THRESHOLD`).
         guess = game.best_guesses[0][0]
         cptr_tries = cptr_tries + 1
 

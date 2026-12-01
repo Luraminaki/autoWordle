@@ -12,6 +12,9 @@ import pathlib
 
 APP_ROOT_ENV_VAR = "AUTOWORDLE_APP_ROOT"
 
+#: The application's settings file, at the root of the app directory.
+CONFIG_FILE = "config.json"
+
 # Matches `pyproject.toml`'s `[project] name` - the installed distribution's
 # metadata is the single source of truth for the running version (see
 # `get_app_version`), instead of a second copy hardcoded in `config.json`.

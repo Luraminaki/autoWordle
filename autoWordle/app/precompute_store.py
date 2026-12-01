@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 # request - 6x the compute loop's own progress-heartbeat interval
 # (`solver.PROGRESS_INTERVAL_SECONDS`, 5s), a generous margin against a
 # slow-but-still-alive build being mistaken for abandoned.
-_STALE_TIMEOUT_SECONDS = 30.0
+STALE_TIMEOUT_SECONDS = 30.0
 
 # A DONE/FAILED row untouched for longer than this is prunable - generous
 # margin over any realistic SSE-client polling delay, so no client can lose
@@ -115,7 +115,7 @@ class PrecomputeJobStore:
     # another worker's connection can't interleave between the two.
 
     def _is_stale(self, updated_timestamp: float, now: float) -> bool:
-        return (now - updated_timestamp) > _STALE_TIMEOUT_SECONDS
+        return (now - updated_timestamp) > STALE_TIMEOUT_SECONDS
 
     def _has_other_active_job(self, now: float, lang: str, word_length: int) -> bool:
         """True if some *other* `(lang, word_length)` is running and not stale."""

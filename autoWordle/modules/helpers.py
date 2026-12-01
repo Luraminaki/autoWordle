@@ -58,7 +58,7 @@ class LangLauncher:
 
         self.word_length: int = word_length
         self.use_compendium: bool = use_compendium
-        self.shift: int = ord("a") - 10
+        self.shift: int = word_codec.LETTER_SHIFT
 
         logger.info("Acquiring file %s...", words_path)
         self.words_file: pathlib.Path = (

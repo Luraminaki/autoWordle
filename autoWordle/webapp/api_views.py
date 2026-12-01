@@ -3,8 +3,8 @@
 
 Routes are plain `def` functions, which FastAPI runs in its thread pool, so a
 slow solver call never blocks the event loop; everything they share (the
-stores, the rate limiters, `APP_SOURCES`) is thread-safe. The precompute
-routes live in `precompute_views`, on top of this module's shared state.
+`app_state.AppState` each one receives through `Depends`) is thread-safe. The
+precompute routes live in `precompute_views`, on top of this module's helpers.
 Expected failures come back as a 200 response
 with `status == ERROR` and an `api_schemas.ErrorCode`; anything unexpected is
 left to the application's single top-level exception handler (see `main`).
@@ -14,41 +14,24 @@ left to the application's single top-level exception handler (see `main`).
 """
 
 import logging
+from typing import TYPE_CHECKING, Annotated
 
-# FastAPI resolves `Request` annotations at runtime to inject the request, so
-# it can't move under TYPE_CHECKING.
-from fastapi import APIRouter, Depends, HTTPException, Request  # noqa: TC002  # see above
+from fastapi import APIRouter, Depends, HTTPException, Request
 
-from autoWordle.app import (
-    models,
-    paths,
-    precompute_store,
-    rate_limiter,
-    session_store,
-    sources,
-)
+from autoWordle.app import models, paths, sources
 from autoWordle.modules import statics
-from autoWordle.webapp import api_schemas
+from autoWordle.webapp import api_schemas, app_state
+
+if TYPE_CHECKING:
+    from autoWordle.app import rate_limiter, schemas, session_store
 
 logger = logging.getLogger(__name__)
 
-APP_SOURCES = sources.init_app_sources()
-SESSION_STORE = session_store.SessionStore(
-    paths.get_app_root() / APP_SOURCES.config.data_folder / "sessions.sqlite", APP_SOURCES
-)
-PRECOMPUTE_STORE = precompute_store.PrecomputeJobStore(
-    paths.get_app_root() / APP_SOURCES.config.data_folder / "precompute_jobs.sqlite"
-)
-
-DEFAULT_RATE_LIMITER = rate_limiter.RateLimiter(
-    limit=APP_SOURCES.config.default_rate_limit_per_minute, window_seconds=60.0
-)
-PRECOMPUTE_RATE_LIMITER = rate_limiter.RateLimiter(
-    limit=APP_SOURCES.config.precompute_rate_limit_per_minute, window_seconds=60.0
-)
+#: The application state, injected into a route by naming a parameter with this type.
+StateDep = Annotated[app_state.AppState, Depends(app_state.get_state)]
 
 
-def _client_key(request: Request) -> str:
+def _client_key(request: Request, client_ip_header: str | None) -> str:
     """Identify the caller for rate limiting.
 
     Reads the proxy-set header named by `client_ip_header` when configured and
@@ -57,48 +40,53 @@ def _client_key(request: Request) -> str:
 
     Args:
         request (Request): The incoming request.
+        client_ip_header (str | None): The configured proxy header, if any.
 
     Returns:
         str: The client's address, or `"unknown"` if there is none.
     """
-    header = APP_SOURCES.config.client_ip_header
-    if header and (client_ip := request.headers.get(header)):
+    if client_ip_header and (client_ip := request.headers.get(client_ip_header)):
         return client_ip
     return request.client.host if request.client else "unknown"
 
 
-def _rate_limit(request: Request, limiter: rate_limiter.RateLimiter) -> None:
+def _rate_limit(
+    request: Request, config: "schemas.AppConfig", limiter: "rate_limiter.RateLimiter"
+) -> None:
     """Refuse the request with a 429 once its client is over `limiter`'s budget.
 
     Args:
         request (Request): The incoming request.
+        config (schemas.AppConfig): The app's config (its client address header).
         limiter (rate_limiter.RateLimiter): The budget to charge.
 
     Raises:
         HTTPException: 429, when the client is over the limit.
     """
-    if not limiter.allow(_client_key(request)):
+    if not limiter.allow(_client_key(request, config.client_ip_header)):
         raise HTTPException(
             status_code=429, detail="Too many requests - please slow down and try again shortly."
         )
 
 
-def rate_limit_default(request: Request) -> None:
+def rate_limit_default(request: Request, state: StateDep) -> None:
     """Router-wide default rate limit dependency.
 
     Args:
         request (Request): The incoming request.
+        state (app_state.AppState): The application state.
     """
-    _rate_limit(request, DEFAULT_RATE_LIMITER)
+    _rate_limit(request, state.app_sources.config, state.default_rate_limiter)
 
 
-def rate_limit_precompute(request: Request) -> None:
+def rate_limit_precompute(request: Request, state: StateDep) -> None:
     """Stricter rate limit dependency for the expensive `/precompute` route.
 
     Args:
         request (Request): The incoming request.
+        state (app_state.AppState): The application state.
     """
-    _rate_limit(request, PRECOMPUTE_RATE_LIMITER)
+    _rate_limit(request, state.app_sources.config, state.precompute_rate_limiter)
 
 
 route = APIRouter(prefix="/api/app", tags=["API"], dependencies=[Depends(rate_limit_default)])
@@ -117,32 +105,36 @@ def error_response[R: api_schemas.StatusResponse](response_type: type[R], error:
     return response_type(status=statics.StatusFunction.ERROR, error=error)
 
 
-def _load_session(session_uuid: str) -> models.GameSession | None:
+def _load_session(
+    sessions: "session_store.SessionStore", session_uuid: str
+) -> models.GameSession | None:
     """Load a session, logging (as routine, not as an error) when it doesn't exist.
 
     Args:
+        sessions (session_store.SessionStore): The session store.
         session_uuid (str): Session to load.
 
     Returns:
         models.GameSession | None: The session, or `None` if it is unknown,
         expired, deleted or evicted.
     """
-    session = SESSION_STORE.load(session_uuid)
+    session = sessions.load(session_uuid)
     if session is None:
         logger.info("Session %s not found", models.redact_uuid(session_uuid))
     return session
 
 
-def word_length_allowed(word_length: int) -> bool:
+def word_length_allowed(config: "schemas.AppConfig", word_length: int) -> bool:
     """Tell whether `word_length` is within the configured range, logging a refusal.
 
     Args:
+        config (schemas.AppConfig): The app's config.
         word_length (int): Requested word length.
 
     Returns:
         bool: `True` if allowed.
     """
-    if APP_SOURCES.config.allows(word_length):
+    if config.allows(word_length):
         return True
     logger.info("Refused out-of-range word length %d", word_length)
     return False
@@ -161,58 +153,68 @@ def get_version() -> api_schemas.VersionResponse:
 
 
 @route.get("/get_active_games")
-def get_active_games() -> api_schemas.ActiveGamesResponse:
+def get_active_games(state: StateDep) -> api_schemas.ActiveGamesResponse:
     """Garbage-collect expired sessions and report how many are still active.
+
+    Args:
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.ActiveGamesResponse: The number of stored sessions.
     """
-    _ = SESSION_STORE.delete_expired(APP_SOURCES.config.session_ttl_seconds)
+    _ = state.sessions.delete_expired(state.app_sources.config.session_ttl_seconds)
     return api_schemas.ActiveGamesResponse(
-        status=statics.StatusFunction.SUCCESS, active_games=SESSION_STORE.count()
+        status=statics.StatusFunction.SUCCESS, active_games=state.sessions.count()
     )
 
 
 @route.get("/get_app_sources")
-def get_app_sources() -> api_schemas.AppSourcesResponse:
+def get_app_sources(state: StateDep) -> api_schemas.AppSourcesResponse:
     """Report available languages/word lengths and their solver capabilities.
 
-    Builds the client view from the already-loaded `APP_SOURCES` instead of
+    Builds the client view from the already-loaded sources instead of
     re-scanning the data folder (see `sources.build_client_view`).
+
+    Args:
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.AppSourcesResponse: The client-safe view of the sources.
     """
     return api_schemas.AppSourcesResponse(
         status=statics.StatusFunction.SUCCESS,
-        app_sources=sources.build_client_view(APP_SOURCES),
+        app_sources=sources.build_client_view(state.app_sources),
     )
 
 
 @route.post("/create_game_session")
 def create_game_session(
-    request: api_schemas.CreateGameSessionRequest,
+    request: api_schemas.CreateGameSessionRequest, state: StateDep
 ) -> api_schemas.CreateGameSessionResponse:
     """Create a new game session, evicting the least recently active one if the store is full.
 
     Args:
         request (api_schemas.CreateGameSessionRequest): Language, length, mode and tries.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.CreateGameSessionResponse: The new session's UUID, or the refusal.
     """
     response_type = api_schemas.CreateGameSessionResponse
-    if not word_length_allowed(request.word_length):
+    config = state.app_sources.config
+    if not word_length_allowed(config, request.word_length):
         return error_response(response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
 
     # Purge expired sessions first, so an eviction only ever hits a live
     # session when the store is genuinely full of them.
-    _ = SESSION_STORE.delete_expired(APP_SOURCES.config.session_ttl_seconds)
+    _ = state.sessions.delete_expired(config.session_ttl_seconds)
 
     lang = request.lang.lower()
     # Refreshes the launcher if another worker built its solver data since
-    # APP_SOURCES was loaded - see sources.refresh_lang_launcher_if_stale.
-    lang_launcher = sources.refresh_lang_launcher_if_stale(APP_SOURCES, lang, request.word_length)
+    # the sources were loaded - see sources.refresh_lang_launcher_if_stale.
+    lang_launcher = sources.refresh_lang_launcher_if_stale(
+        state.app_sources, lang, request.word_length
+    )
     try:
         session = models.create_game_session(
             lang, request.word_length, lang_launcher, request.game_mode, request.max_tries
@@ -220,7 +222,7 @@ def create_game_session(
     except models.GameSessionNotAllowedError as err:
         return error_response(response_type, str(err))
 
-    _ = SESSION_STORE.insert(session, APP_SOURCES.config.max_sessions)
+    _ = state.sessions.insert(session, config.max_sessions)
     return response_type(
         status=statics.StatusFunction.SUCCESS, session_uuid=session.meta.session_uuid
     )
@@ -228,20 +230,21 @@ def create_game_session(
 
 @route.post("/reset_game_session")
 def reset_game_session(
-    request: api_schemas.ResetGameSessionRequest,
+    request: api_schemas.ResetGameSessionRequest, state: StateDep
 ) -> api_schemas.ResetGameSessionResponse:
     """Reset an existing game session to a fresh state.
 
     Args:
         request (api_schemas.ResetGameSessionRequest): Session, new mode and tries.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.ResetGameSessionResponse: The reset session's stats, or the refusal.
     """
     response_type = api_schemas.ResetGameSessionResponse
-    if (session := _load_session(request.session_uuid)) is None:
+    if (session := _load_session(state.sessions, request.session_uuid)) is None:
         return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
-    if not word_length_allowed(session.meta.word_length):
+    if not word_length_allowed(state.app_sources.config, session.meta.word_length):
         return error_response(response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
 
     try:
@@ -249,41 +252,43 @@ def reset_game_session(
     except models.GameSessionNotAllowedError as err:
         return error_response(response_type, str(err))
 
-    if not SESSION_STORE.save(session):
+    if not state.sessions.save(session):
         return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
     return response_type(status=statics.StatusFunction.SUCCESS, session_stats=session.meta)
 
 
 @route.post("/delete_game_session")
 def delete_game_session(
-    request: api_schemas.DeleteGameSessionRequest,
+    request: api_schemas.DeleteGameSessionRequest, state: StateDep
 ) -> api_schemas.StatusResponse:
     """Delete a game session (a no-op if it doesn't exist).
 
     Args:
         request (api_schemas.DeleteGameSessionRequest): Session to delete.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.StatusResponse: Always a success.
     """
-    SESSION_STORE.delete(request.session_uuid)
+    state.sessions.delete(request.session_uuid)
     return api_schemas.StatusResponse(status=statics.StatusFunction.SUCCESS)
 
 
 @route.post("/get_game_session_stats")
 def get_game_session_stats(
-    request: api_schemas.GameSessionStatsRequest,
+    request: api_schemas.GameSessionStatsRequest, state: StateDep
 ) -> api_schemas.GameSessionStatsResponse:
     """Report a session's current metadata (mode, tries, guesses, patterns, timestamps).
 
     Args:
         request (api_schemas.GameSessionStatsRequest): Session to inspect.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.GameSessionStatsResponse: The session's metadata, or the refusal.
     """
     response_type = api_schemas.GameSessionStatsResponse
-    if (session := _load_session(request.session_uuid)) is None:
+    if (session := _load_session(state.sessions, request.session_uuid)) is None:
         return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
     return response_type(
         status=statics.StatusFunction.SUCCESS,
@@ -293,18 +298,19 @@ def get_game_session_stats(
 
 @route.post("/get_word_to_guess")
 def get_word_to_guess(
-    request: api_schemas.WordToGuessRequest,
+    request: api_schemas.WordToGuessRequest, state: StateDep
 ) -> api_schemas.WordToGuessResponse:
     """Reveal the word to guess for a session, whatever its mode (an accepted debug cheat).
 
     Args:
         request (api_schemas.WordToGuessRequest): Session to inspect.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.WordToGuessResponse: The hidden word, or the refusal.
     """
     response_type = api_schemas.WordToGuessResponse
-    if (session := _load_session(request.session_uuid)) is None:
+    if (session := _load_session(state.sessions, request.session_uuid)) is None:
         return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
     return response_type(
         status=statics.StatusFunction.SUCCESS, word=models.get_word_to_guess(session)
@@ -312,18 +318,21 @@ def get_word_to_guess(
 
 
 @route.post("/get_guess_stats")
-def get_guess_stats(request: api_schemas.GuessStatsRequest) -> api_schemas.GuessStatsResponse:
+def get_guess_stats(
+    request: api_schemas.GuessStatsRequest, state: StateDep
+) -> api_schemas.GuessStatsResponse:
     """Compute elimination/solver statistics for a guess and its resulting pattern.
 
     Args:
         request (api_schemas.GuessStatsRequest): Session, guess and its emoji pattern.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.GuessStatsResponse: The statistics (`None` when the guess or
         pattern leaves no candidate, or in PLAY mode), or the refusal.
     """
     response_type = api_schemas.GuessStatsResponse
-    if (session := _load_session(request.session_uuid)) is None:
+    if (session := _load_session(state.sessions, request.session_uuid)) is None:
         return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
     word_length = session.meta.word_length
     if len(request.word) != word_length or len(request.pattern) != word_length:
@@ -331,25 +340,26 @@ def get_guess_stats(request: api_schemas.GuessStatsRequest) -> api_schemas.Guess
 
     stats = models.get_guess_stats(session, request.word, request.pattern)
     # No statistics means nothing was changed: there is nothing to save.
-    if stats is not None and not SESSION_STORE.save(session):
+    if stats is not None and not state.sessions.save(session):
         return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
     return response_type(status=statics.StatusFunction.SUCCESS, guess_stats=stats)
 
 
 @route.post("/get_initial_hints")
 def get_initial_hints(
-    request: api_schemas.InitialHintsRequest,
+    request: api_schemas.InitialHintsRequest, state: StateDep
 ) -> api_schemas.GuessStatsResponse:
     """Report solver hints for the state before any guess has been made (Assisted mode).
 
     Args:
         request (api_schemas.InitialHintsRequest): Session to inspect.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.GuessStatsResponse: The hints (`None` outside Assisted mode), or the refusal.
     """
     response_type = api_schemas.GuessStatsResponse
-    if (session := _load_session(request.session_uuid)) is None:
+    if (session := _load_session(state.sessions, request.session_uuid)) is None:
         return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
     return response_type(
         status=statics.StatusFunction.SUCCESS, guess_stats=models.get_initial_hints(session)
@@ -357,17 +367,20 @@ def get_initial_hints(
 
 
 @route.post("/submit_guess")
-def submit_guess(request: api_schemas.SubmitGuessRequest) -> api_schemas.SubmitGuessResponse:
+def submit_guess(
+    request: api_schemas.SubmitGuessRequest, state: StateDep
+) -> api_schemas.SubmitGuessResponse:
     """Submit a guess against a session's hidden word.
 
     Args:
         request (api_schemas.SubmitGuessRequest): Session and guessed word.
+        state (app_state.AppState): The application state.
 
     Returns:
         api_schemas.SubmitGuessResponse: The resulting emoji pattern, or the refusal.
     """
     response_type = api_schemas.SubmitGuessResponse
-    if (session := _load_session(request.session_uuid)) is None:
+    if (session := _load_session(state.sessions, request.session_uuid)) is None:
         return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
 
     try:
@@ -379,6 +392,6 @@ def submit_guess(request: api_schemas.SubmitGuessRequest) -> api_schemas.SubmitG
 
     if pattern is None:
         return error_response(response_type, f"{api_schemas.ErrorCode.INVALID_WORD} {request.word}")
-    if not SESSION_STORE.save(session):
+    if not state.sessions.save(session):
         return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
     return response_type(status=statics.StatusFunction.SUCCESS, pattern=pattern)

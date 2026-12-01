@@ -1,30 +1,37 @@
 #!/usr/bin/env python3
-"""Regression tests for the API's input guards, error codes and session handling."""
+"""Regression tests for the API's input guards, error codes, rate limits and crash handler."""
 
-# ==================================================================================================
 import importlib.metadata
-import json
 import logging
 
 import pytest
 from fastapi.testclient import TestClient
 
-from autoWordle.app import rate_limiter
+from autoWordle.app import models, rate_limiter
 from autoWordle.modules import statics
-from autoWordle.webapp import api_schemas, api_views
+from autoWordle.webapp import api_schemas, app_state
+from tests.api_support import (
+    ACTIVE_GAMES_URL,
+    CREATE_URL,
+    GUESS_STATS_URL,
+    PRECOMPUTE_URL,
+    RESET_URL,
+    SESSION_ONLY_URLS,
+    SESSION_STATS_URL,
+    SUBMIT_URL,
+    UNKNOWN_UUID,
+    VERSION_URL,
+    build_solver_data,
+    create_session,
+    new_session,
+    post_session,
+    progress_events,
+    request_precompute,
+)
+from tests.support import DISTRIBUTION, LANG, MAX_SESSIONS, WORD_LENGTH
 
-# ==================================================================================================
-
-#: Language of the test app root (its `mini.txt` word list).
-LANG = "mini"
-#: Word length of every mini word, inside the default 4..8 range.
-WORD_LENGTH = 5
 #: A word length above the default `max_word_length` (8); 21 used to exhaust the server's memory.
 OVERSIZED_LENGTH = 21
-#: `MAX_SESSIONS` of the test config (see conftest).
-MAX_SESSIONS = 5
-#: A session UUID that was never created.
-UNKNOWN_UUID = "00000000-0000-0000-0000-000000000000"
 #: A mini word used as a guess.
 GUESS = "crane"
 #: The pattern `GUESS` gets against "table": only "table" in the mini list produces it.
@@ -41,148 +48,109 @@ CLIENT_A = "203.0.113.1"
 CLIENT_B = "203.0.113.2"
 #: Name of the proxy-set client address header (the config default).
 CLIENT_IP_HEADER = "CF-Connecting-IP"
-#: Distribution name the installed version is read from.
-DISTRIBUTION = "autowordle"
 #: An origin other than the app's own, as a cross-site page would send.
 FOREIGN_ORIGIN = "https://evil.example"
-#: Session-bound routes taking only a `session_uuid` body.
-SESSION_ROUTES = [
-    "/api/app/get_game_session_stats",
-    "/api/app/get_word_to_guess",
-    "/api/app/get_initial_hints",
-    "/api/app/reset_game_session",
-]
+#: A budget of one request: the second one in a window is refused.
+ONE_REQUEST = 1
+#: Detail of the rate limiter's 429 (`api_views._rate_limit`).
+TOO_MANY_REQUESTS = "Too many requests - please slow down and try again shortly."
+#: Raised by the stand-in that makes a route crash; must never reach the client.
+SECRET_DETAIL = "secret detail"
 
 
-def _create(client: TestClient, game_mode: statics.GameMode, **overrides: object) -> dict:
-    """Call `/create_game_session` for the mini list.
-
-    Args:
-        client (TestClient): The test client.
-        game_mode (statics.GameMode): Session mode.
-        **overrides (object): Request fields replacing the defaults.
-
-    Returns:
-        dict: The response body.
-    """
-    body = {"lang": LANG, "word_length": WORD_LENGTH, "game_mode": game_mode, **overrides}
-    return client.post("/api/app/create_game_session", json=body).json()
-
-
-def _build_solver_data(client: TestClient) -> None:
-    """Build the mini list's ranking, enabling SOLVE and ASSISTED sessions.
+def _limit_to_one_request(state: app_state.AppState, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every client a default budget of one request per window.
 
     Args:
-        client (TestClient): The test client.
+        state (app_state.AppState): The started app's state.
+        monkeypatch (pytest.MonkeyPatch): Undoes the change after the test.
     """
-    body = client.post(
-        "/api/app/precompute", json={"lang": LANG, "word_length": WORD_LENGTH}
-    ).json()
-    assert body["status"] == "SUCCESS"
-
-
-def _first_event(client: TestClient, word_length: int) -> dict:
-    """Read the first event of `/precompute_progress`.
-
-    Args:
-        client (TestClient): The test client.
-        word_length (int): Requested word length.
-
-    Returns:
-        dict: The event's JSON payload.
-    """
-    with client.stream(
-        "GET", "/api/app/precompute_progress", params={"lang": LANG, "word_length": word_length}
-    ) as stream:
-        line = next(line for line in stream.iter_lines() if line.startswith("data: "))
-    return json.loads(line.removeprefix("data: "))
+    limiter = rate_limiter.RateLimiter(
+        limit=ONE_REQUEST, window_seconds=app_state.RATE_LIMIT_WINDOW_SECONDS
+    )
+    monkeypatch.setattr(state, "default_rate_limiter", limiter)
 
 
 def test_create_refuses_an_out_of_range_word_length(client: TestClient) -> None:
     """A length outside min..max_word_length is refused with its own code."""
-    body = _create(client, statics.GameMode.GAME_MODE_PLAY, word_length=OVERSIZED_LENGTH)
+    body = create_session(client, word_length=OVERSIZED_LENGTH)
 
     assert body["status"] == "ERROR"
     assert body["error"] == "WORD_LENGTH_OUT_OF_RANGE"
 
 
-def test_precompute_refuses_an_out_of_range_word_length(client: TestClient) -> None:
+def test_precompute_refuses_an_out_of_range_word_length(
+    client: TestClient, state: app_state.AppState
+) -> None:
     """No build is ever queued for a length outside the range."""
-    response = client.post(
-        "/api/app/precompute", json={"lang": LANG, "word_length": OVERSIZED_LENGTH}
-    )
+    body = request_precompute(client, word_length=OVERSIZED_LENGTH)
 
-    assert response.json()["error"] == "WORD_LENGTH_OUT_OF_RANGE"
-    assert api_views.PRECOMPUTE_STORE.get_status(LANG, OVERSIZED_LENGTH) is None
+    assert body["error"] == "WORD_LENGTH_OUT_OF_RANGE"
+    assert state.jobs.get_status(LANG, OVERSIZED_LENGTH) is None
 
 
 def test_precompute_progress_refuses_an_out_of_range_word_length(client: TestClient) -> None:
-    """The progress stream answers an out-of-range length with an error event."""
-    assert _first_event(client, OVERSIZED_LENGTH) == {
-        "status": "error",
-        "error": "WORD_LENGTH_OUT_OF_RANGE",
-    }
+    """The progress stream answers an out-of-range length with a single error event."""
+    assert progress_events(client, word_length=OVERSIZED_LENGTH) == [
+        {"status": "error", "error": "WORD_LENGTH_OUT_OF_RANGE"}
+    ]
 
 
 def test_reset_refuses_a_session_whose_length_left_the_range(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A session created before the range shrank can't be reset into a new game."""
-    session_uuid = _create(client, statics.GameMode.GAME_MODE_PLAY)["session_uuid"]
-    monkeypatch.setattr(api_views.APP_SOURCES.config, "max_word_length", WORD_LENGTH - 1)
+    session_uuid = new_session(client)
+    monkeypatch.setattr(state.app_sources.config, "max_word_length", WORD_LENGTH - 1)
 
-    body = client.post("/api/app/reset_game_session", json={"session_uuid": session_uuid}).json()
+    body = post_session(client, RESET_URL, session_uuid)
 
     assert body["error"] == "WORD_LENGTH_OUT_OF_RANGE"
 
 
-@pytest.mark.parametrize("path", SESSION_ROUTES)
+@pytest.mark.parametrize("url", SESSION_ONLY_URLS)
 def test_unknown_session_is_reported_as_not_found(
-    client: TestClient, path: str, caplog: pytest.LogCaptureFixture
+    client: TestClient, url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """An unknown session gets SESSION_NOT_FOUND, logged as routine, not an internal error."""
+    """An unknown session gets SESSION_NOT_FOUND, logged as routine and with its UUID redacted."""
     with caplog.at_level(logging.INFO):
-        body = client.post(path, json={"session_uuid": UNKNOWN_UUID}).json()
+        body = post_session(client, url, UNKNOWN_UUID)
 
     assert body["status"] == "ERROR"
     assert body["error"] == "SESSION_NOT_FOUND"
     assert [record for record in caplog.records if record.levelno >= logging.WARNING] == []
-    assert all(UNKNOWN_UUID not in record.getMessage() for record in caplog.records)
+    assert models.redact_uuid(UNKNOWN_UUID) in caplog.text
+    assert UNKNOWN_UUID not in caplog.text
 
 
 def test_unknown_session_on_guess_routes_is_reported_as_not_found(client: TestClient) -> None:
     """The guess routes report an unknown session the same way."""
-    submit = client.post(
-        "/api/app/submit_guess", json={"session_uuid": UNKNOWN_UUID, "word": GUESS}
-    ).json()
-    stats = client.post(
-        "/api/app/get_guess_stats",
-        json={"session_uuid": UNKNOWN_UUID, "word": GUESS, "pattern": GUESS_VS_ANSWER},
-    ).json()
+    submit = post_session(client, SUBMIT_URL, UNKNOWN_UUID, word=GUESS)
+    stats = post_session(client, GUESS_STATS_URL, UNKNOWN_UUID, word=GUESS, pattern=GUESS_VS_ANSWER)
 
     assert submit["error"] == "SESSION_NOT_FOUND"
     assert stats["error"] == "SESSION_NOT_FOUND"
 
 
-def test_full_store_evicts_the_oldest_session_instead_of_refusing(client: TestClient) -> None:
+def test_full_store_evicts_the_oldest_session_instead_of_refusing(
+    client: TestClient, state: app_state.AppState
+) -> None:
     """Creating past MAX_SESSIONS succeeds; the least recently active session is evicted."""
-    bodies = [_create(client, statics.GameMode.GAME_MODE_PLAY) for _ in range(MAX_SESSIONS + 1)]
+    bodies = [create_session(client) for _ in range(MAX_SESSIONS + 1)]
 
     assert [body["status"] for body in bodies] == ["SUCCESS"] * (MAX_SESSIONS + 1)
-    assert api_views.SESSION_STORE.count() == MAX_SESSIONS
-    oldest = client.post(
-        "/api/app/get_game_session_stats", json={"session_uuid": bodies[0]["session_uuid"]}
-    ).json()
+    assert state.sessions.count() == MAX_SESSIONS
+    oldest = post_session(client, SESSION_STATS_URL, bodies[0]["session_uuid"])
     assert oldest["error"] == "SESSION_NOT_FOUND"
 
 
 def test_guess_stats_rejects_a_malformed_pattern(client: TestClient) -> None:
     """A pattern with a foreign character is a validation error, not an internal one."""
-    _build_solver_data(client)
-    session_uuid = _create(client, statics.GameMode.GAME_MODE_SOLVE)["session_uuid"]
+    build_solver_data(client)
+    session_uuid = new_session(client, statics.GameMode.GAME_MODE_SOLVE)
 
     response = client.post(
-        "/api/app/get_guess_stats",
+        GUESS_STATS_URL,
         json={"session_uuid": session_uuid, "word": GUESS, "pattern": MALFORMED_PATTERN},
     )
 
@@ -191,30 +159,25 @@ def test_guess_stats_rejects_a_malformed_pattern(client: TestClient) -> None:
 
 def test_guess_stats_rejects_a_wrong_length_pattern(client: TestClient) -> None:
     """A pattern shorter than the session's words is refused with INVALID_LENGTH."""
-    _build_solver_data(client)
-    session_uuid = _create(client, statics.GameMode.GAME_MODE_SOLVE)["session_uuid"]
+    build_solver_data(client)
+    session_uuid = new_session(client, statics.GameMode.GAME_MODE_SOLVE)
 
-    body = client.post(
-        "/api/app/get_guess_stats",
-        json={"session_uuid": session_uuid, "word": GUESS, "pattern": SHORT_PATTERN},
-    ).json()
+    body = post_session(client, GUESS_STATS_URL, session_uuid, word=GUESS, pattern=SHORT_PATTERN)
 
     assert body["error"] == "INVALID_LENGTH"
 
 
 def test_impossible_pattern_leaves_the_session_usable(client: TestClient) -> None:
     """After a pattern no word produces, a corrected pattern still narrows the full pool."""
-    _build_solver_data(client)
-    session_uuid = _create(client, statics.GameMode.GAME_MODE_SOLVE)["session_uuid"]
+    build_solver_data(client)
+    session_uuid = new_session(client, statics.GameMode.GAME_MODE_SOLVE)
 
-    refused = client.post(
-        "/api/app/get_guess_stats",
-        json={"session_uuid": session_uuid, "word": GUESS, "pattern": IMPOSSIBLE_PATTERN},
-    ).json()
-    corrected = client.post(
-        "/api/app/get_guess_stats",
-        json={"session_uuid": session_uuid, "word": GUESS, "pattern": GUESS_VS_ANSWER},
-    ).json()
+    refused = post_session(
+        client, GUESS_STATS_URL, session_uuid, word=GUESS, pattern=IMPOSSIBLE_PATTERN
+    )
+    corrected = post_session(
+        client, GUESS_STATS_URL, session_uuid, word=GUESS, pattern=GUESS_VS_ANSWER
+    )
 
     assert refused["guess_stats"] is None
     assert corrected["guess_stats"]["pool_words"] == [{"table": 0.0}]
@@ -222,15 +185,10 @@ def test_impossible_pattern_leaves_the_session_usable(client: TestClient) -> Non
 
 def test_reset_into_solve_mode_needs_solver_data(client: TestClient) -> None:
     """Reset runs the same mode check as creation: no SOLVE without a ranking."""
-    session_uuid = _create(client, statics.GameMode.GAME_MODE_PLAY)["session_uuid"]
+    session_uuid = new_session(client)
 
-    body = client.post(
-        "/api/app/reset_game_session",
-        json={"session_uuid": session_uuid, "game_mode": statics.GameMode.GAME_MODE_SOLVE},
-    ).json()
-    stats = client.post(
-        "/api/app/get_game_session_stats", json={"session_uuid": session_uuid}
-    ).json()
+    body = post_session(client, RESET_URL, session_uuid, game_mode=statics.GameMode.GAME_MODE_SOLVE)
+    stats = post_session(client, SESSION_STATS_URL, session_uuid)
 
     assert body["status"] == "ERROR"
     assert "exhaustive solver data" in body["error"]
@@ -239,12 +197,10 @@ def test_reset_into_solve_mode_needs_solver_data(client: TestClient) -> None:
 
 def test_submit_guess_in_solve_mode_is_refused_explicitly(client: TestClient) -> None:
     """The mode refusal comes back as its own message, not as INTERNAL_ERROR."""
-    _build_solver_data(client)
-    session_uuid = _create(client, statics.GameMode.GAME_MODE_SOLVE)["session_uuid"]
+    build_solver_data(client)
+    session_uuid = new_session(client, statics.GameMode.GAME_MODE_SOLVE)
 
-    body = client.post(
-        "/api/app/submit_guess", json={"session_uuid": session_uuid, "word": GUESS}
-    ).json()
+    body = post_session(client, SUBMIT_URL, session_uuid, word=GUESS)
 
     assert body["status"] == "ERROR"
     assert "GAME_MODE_SOLVE" in body["error"]
@@ -261,21 +217,26 @@ def test_create_bounds_its_inputs(client: TestClient, overrides: dict) -> None:
     """Oversized tries or language names are validation errors."""
     body = {"lang": LANG, "word_length": WORD_LENGTH, **overrides}
 
-    assert client.post("/api/app/create_game_session", json=body).status_code == 422
+    assert client.post(CREATE_URL, json=body).status_code == 422
 
 
 def test_unexpected_error_gets_the_generic_envelope(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A route's unhandled exception reaches the app handler: 500, INTERNAL_ERROR, no detail."""
 
     def fail() -> int:
-        raise RuntimeError("secret detail")
+        """Stand in for the session count, crashing.
 
-    monkeypatch.setattr(api_views.SESSION_STORE, "count", fail)
+        Raises:
+            RuntimeError: Always, with a detail the client must not see.
+        """
+        raise RuntimeError(SECRET_DETAIL)
+
+    monkeypatch.setattr(state.sessions, "count", fail)
     raw_client = TestClient(client.app, raise_server_exceptions=False)
 
-    response = raw_client.get("/api/app/get_active_games")
+    response = raw_client.get(ACTIVE_GAMES_URL)
 
     assert response.status_code == 500
     assert response.json() == {"status": "ERROR", "error": "INTERNAL_ERROR"}
@@ -283,7 +244,7 @@ def test_unexpected_error_gets_the_generic_envelope(
 
 def test_no_cors_headers_are_sent(client: TestClient) -> None:
     """The frontend is same-origin: no cross-origin access is granted."""
-    response = client.get("/api/app/version", headers={"Origin": FOREIGN_ORIGIN})
+    response = client.get(VERSION_URL, headers={"Origin": FOREIGN_ORIGIN})
 
     assert "access-control-allow-origin" not in response.headers
 
@@ -296,32 +257,57 @@ def test_openapi_reports_the_installed_version(client: TestClient) -> None:
 
 
 def test_rate_limit_keys_on_the_proxy_client_header(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Behind the proxy, two clients have separate budgets; a forged X-Forwarded-For has none."""
-    monkeypatch.setattr(
-        api_views, "DEFAULT_RATE_LIMITER", rate_limiter.RateLimiter(limit=1, window_seconds=60.0)
-    )
+    _limit_to_one_request(state, monkeypatch)
 
-    first = client.get("/api/app/version", headers={CLIENT_IP_HEADER: CLIENT_A})
-    other_client = client.get("/api/app/version", headers={CLIENT_IP_HEADER: CLIENT_B})
+    first = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: CLIENT_A})
+    other_client = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: CLIENT_B})
     spoofed = client.get(
-        "/api/app/version",
-        headers={CLIENT_IP_HEADER: CLIENT_A, "X-Forwarded-For": CLIENT_B},
+        VERSION_URL, headers={CLIENT_IP_HEADER: CLIENT_A, "X-Forwarded-For": CLIENT_B}
     )
 
     assert [first.status_code, other_client.status_code, spoofed.status_code] == [200, 200, 429]
 
 
 def test_rate_limit_falls_back_to_the_peer_without_the_header(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Without the proxy header, every forged X-Forwarded-For shares the peer's budget."""
-    monkeypatch.setattr(
-        api_views, "DEFAULT_RATE_LIMITER", rate_limiter.RateLimiter(limit=1, window_seconds=60.0)
-    )
+    _limit_to_one_request(state, monkeypatch)
 
-    first = client.get("/api/app/version", headers={"X-Forwarded-For": CLIENT_A})
-    second = client.get("/api/app/version", headers={"X-Forwarded-For": CLIENT_B})
+    first = client.get(VERSION_URL, headers={"X-Forwarded-For": CLIENT_A})
+    second = client.get(VERSION_URL, headers={"X-Forwarded-For": CLIENT_B})
 
     assert [first.status_code, second.status_code] == [200, 429]
+
+
+def test_default_rate_limit_refuses_with_429_and_a_detail(
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the default budget, any route answers 429 with FastAPI's `detail` the frontend shows."""
+    _limit_to_one_request(state, monkeypatch)
+
+    _ = client.get(VERSION_URL)
+    refused = client.post(SESSION_STATS_URL, json={"session_uuid": UNKNOWN_UUID})
+
+    assert refused.status_code == 429
+    assert refused.json() == {"detail": TOO_MANY_REQUESTS}
+
+
+def test_precompute_rate_limit_is_stricter_and_separate(
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/precompute` has its own budget: exhausting it leaves the other routes reachable."""
+    limiter = rate_limiter.RateLimiter(
+        limit=ONE_REQUEST, window_seconds=app_state.RATE_LIMIT_WINDOW_SECONDS
+    )
+    monkeypatch.setattr(state, "precompute_rate_limiter", limiter)
+
+    first = client.post(PRECOMPUTE_URL, json={"lang": LANG, "word_length": OVERSIZED_LENGTH})
+    second = client.post(PRECOMPUTE_URL, json={"lang": LANG, "word_length": OVERSIZED_LENGTH})
+    other_route = client.get(VERSION_URL)
+
+    assert [first.status_code, second.status_code, other_route.status_code] == [200, 429, 200]
+    assert second.json() == {"detail": TOO_MANY_REQUESTS}

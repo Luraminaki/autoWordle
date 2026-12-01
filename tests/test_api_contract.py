@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""The API's response shapes against what the frontend reads (`frontend/js/*.js`).
+
+Each set lists the fields a frontend module dereferences: a renamed or dropped
+field breaks the page silently (`undefined`), so it must break a test instead.
+"""
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from autoWordle.modules import statics
+from autoWordle.webapp import precompute_views
+from tests.api_support import (
+    ACTIVE_GAMES_URL,
+    APP_SOURCES_URL,
+    GUESS_STATS_URL,
+    INITIAL_HINTS_URL,
+    RESET_URL,
+    SESSION_STATS_URL,
+    SUBMIT_URL,
+    VERSION_URL,
+    WORD_TO_GUESS_URL,
+    build_solver_data,
+    create_session,
+    new_session,
+    post_session,
+    progress_events,
+    request_precompute,
+)
+from tests.support import LANG, OTHER_WORD_LENGTH, WORD_LENGTH
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
+
+    from autoWordle.webapp import app_state
+
+#: Every response's envelope (`api.js`).
+ENVELOPE = {"status", "error"}
+#: `session_stats` fields read by `game.js`, `app.js` and `setup.js`.
+SESSION_STATS_FIELDS = {
+    "session_uuid",
+    "lang",
+    "word_length",
+    "game_mode",
+    "max_tries",
+    "current_tries",
+    "guesses",
+    "patterns",
+}
+#: `guess_stats` fields read by `hints.js`.
+GUESS_STATS_FIELDS = {
+    "pool_words",
+    "information",
+    "best_guess",
+    "pool_letters",
+    "pool_letters_dupes",
+    "elimination_suggestions",
+}
+#: `app_sources` fields read by `setup.js`.
+APP_SOURCES_FIELDS = {"config", "langs", "game_modes"}
+#: A language's fields read by `setup.js`.
+LANG_FIELDS = {"pre_computed"}
+#: A word length's fields read by `setup.js`.
+PRE_COMPUTED_FIELDS = {"has_exhaustive_data"}
+#: `/precompute` fields read by `precompute.js`.
+PRECOMPUTE_FIELDS = {"job_status", "queue_position"}
+#: Fields of every SSE progress event read by `precompute.js`.
+SSE_EVENT_FIELDS = {"status", "error", "position", "fraction_done", "eta_seconds"}
+#: The running job's fields a queued event carries, read by `precompute.js`.
+SSE_CURRENT_JOB_FIELDS = {"lang", "word_length", "fraction_done", "eta_seconds"}
+#: A guess played in the contract games.
+GUESS = "crane"
+#: A pattern some mini word produces for `GUESS` ("table").
+PATTERN = "⬛⬛🟨⬛🟩"
+
+
+def _missing(expected: set[str], body: dict) -> set[str]:
+    """List the fields the frontend reads that a response lacks.
+
+    Args:
+        expected (set[str]): Fields the frontend reads.
+        body (dict): The response (or a nested object of it).
+
+    Returns:
+        set[str]: The missing ones (empty when the contract holds).
+    """
+    return expected - body.keys()
+
+
+@pytest.mark.parametrize(
+    ("url", "fields"),
+    [(VERSION_URL, {"version"}), (ACTIVE_GAMES_URL, {"active_games"})],
+)
+def test_get_routes_answer_the_fields_the_setup_screen_reads(
+    client: "TestClient", url: str, fields: set[str]
+) -> None:
+    """`/version` and `/get_active_games` carry the envelope and their one field."""
+    assert _missing(ENVELOPE | fields, client.get(url).json()) == set()
+
+
+def test_app_sources_answer_the_fields_the_setup_screen_reads(client: "TestClient") -> None:
+    """Languages, their word lengths and the default lengths are where `setup.js` looks."""
+    sources = client.get(APP_SOURCES_URL).json()["app_sources"]
+
+    assert _missing(APP_SOURCES_FIELDS, sources) == set()
+    assert "default_word_lengths" in sources["config"]
+    assert _missing(LANG_FIELDS, sources["langs"][LANG]) == set()
+    assert _missing(PRE_COMPUTED_FIELDS, sources["langs"][LANG]["pre_computed"]["5"]) == set()
+
+
+def test_session_routes_answer_the_fields_the_game_reads(client: "TestClient") -> None:
+    """Create, stats, reset, guess and reveal answer what `setup.js` and `game.js` read."""
+    created = create_session(client)
+    session_uuid = created["session_uuid"]
+
+    stats = post_session(client, SESSION_STATS_URL, session_uuid)
+    reset = post_session(client, RESET_URL, session_uuid)
+    guess = post_session(client, SUBMIT_URL, session_uuid, word=GUESS)
+    word = post_session(client, WORD_TO_GUESS_URL, session_uuid)
+
+    assert _missing(ENVELOPE | {"session_uuid"}, created) == set()
+    assert _missing(SESSION_STATS_FIELDS, stats["session_stats"]) == set()
+    assert _missing(SESSION_STATS_FIELDS, reset["session_stats"]) == set()
+    assert _missing(ENVELOPE | {"pattern"}, guess) == set()
+    assert _missing(ENVELOPE | {"word"}, word) == set()
+
+
+def test_solver_routes_answer_the_fields_the_hints_panel_reads(client: "TestClient") -> None:
+    """Opening hints and guess statistics have every field `hints.js` renders."""
+    build_solver_data(client)
+    session_uuid = new_session(client, statics.GameMode.GAME_MODE_ASSISTED)
+    solve_uuid = new_session(client, statics.GameMode.GAME_MODE_SOLVE)
+
+    hints = post_session(client, INITIAL_HINTS_URL, session_uuid)["guess_stats"]
+    stats = post_session(client, GUESS_STATS_URL, solve_uuid, word=GUESS, pattern=PATTERN)
+
+    assert _missing(GUESS_STATS_FIELDS, hints) == set()
+    assert _missing(GUESS_STATS_FIELDS, stats["guess_stats"]) == set()
+
+
+def test_precompute_answers_the_fields_the_build_button_reads(client: "TestClient") -> None:
+    """`/precompute` tells the job status and queue position, and its stream every event field."""
+    body = request_precompute(client)
+
+    events = progress_events(client)
+
+    assert _missing(ENVELOPE | PRECOMPUTE_FIELDS, body) == set()
+    assert [_missing(SSE_EVENT_FIELDS, event) for event in events] == [set()]
+
+
+def test_queued_event_carries_the_running_job_fields(state: "app_state.AppState") -> None:
+    """A queued job's event names the running build and its progress for `precompute.js`."""
+    _ = state.jobs.request(LANG, OTHER_WORD_LENGTH)
+    _ = state.jobs.request(LANG, WORD_LENGTH)
+    queued = state.jobs.get_status(LANG, WORD_LENGTH)
+    assert queued is not None
+
+    payload = precompute_views.progress_payload(queued, state.jobs)
+
+    assert _missing(SSE_EVENT_FIELDS | {"current_job"}, payload) == set()
+    assert _missing(SSE_CURRENT_JOB_FIELDS, payload["current_job"]) == set()
