@@ -181,3 +181,53 @@ def test_best_guesses_falls_back_to_pool_above_size_threshold(tmp_path: pathlib.
 
     assert len(game.pool_words) > wordle._FULL_SCAN_POOL_THRESHOLD  # pyright: ignore[reportPrivateUsage]
     assert game.best_guesses == result
+
+
+#: Dictionary whose words split the pool {aabbc, aabbd} into ties: aabbc, aabbd, cxxxx and xxxxd
+#: all score 1 bit against it, aabbe and qqqqq score 0.
+TIE_DICTIONARY = ("qqqqq", "xxxxd", "aabbe", "cxxxx", "aabbd", "aabbc")
+#: The guess played (outside the final pool) and the answer it is played against.
+TIE_GUESS = "aabbe"
+#: See `TIE_GUESS`.
+TIE_ANSWER = "aabbd"
+
+
+def test_submit_guess_and_pattern_all_exact_leaves_the_guess(
+    tmp_path: pathlib.Path, mini_words_file: pathlib.Path
+) -> None:
+    """An all-green pattern narrows the pool to the guess instead of emptying it."""
+    launcher = _build_launcher(tmp_path, mini_words_file)
+    game = wordle.Wordle(launcher)
+    guess = next(iter(game.pool_words))
+
+    result = game.submit_guess_and_pattern(guess, computing.compute_pattern(guess, guess))
+
+    assert result == [(guess, 0.0)]
+    assert game.pool_words == {guess}
+    assert game.best_guesses == [(guess, 0.0)]
+
+
+def test_best_guesses_break_ties_pool_first_then_alphabetically(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Equal-entropy guesses rank pool members first, then alphabetically, deterministically."""
+    words_file = tmp_path / "ties.txt"
+    _ = words_file.write_text("\n".join(TIE_DICTIONARY), encoding="utf-8")
+    launcher = helpers.LangLauncher(words_file, compute_best_opening=True, word_length=5)
+    game = wordle.Wordle(launcher)
+
+    def enc(word: str) -> tuple[int, ...]:
+        return tuple(ord(letter) - launcher.shift for letter in word)
+
+    pattern = computing.compute_pattern(enc(TIE_GUESS), enc(TIE_ANSWER))
+    result = game.submit_guess_and_pattern(enc(TIE_GUESS), pattern)
+
+    assert result == [(enc("aabbc"), 1.0), (enc("aabbd"), 1.0)]
+    assert game.best_guesses == [
+        (enc("aabbc"), 1.0),
+        (enc("aabbd"), 1.0),
+        (enc("cxxxx"), 1.0),
+        (enc("xxxxd"), 1.0),
+        (enc("aabbe"), 0.0),
+        (enc("qqqqq"), 0.0),
+    ]

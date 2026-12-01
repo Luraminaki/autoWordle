@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `autoWordle.modules.legacy_compendium`.
+"""Tests for `autoWordle.legacy.legacy_compendium`.
 
 These functions aren't called by the running app anymore (see the module's
 docstring) - `build_pattern_compendium` is exercised here, and elsewhere as a
@@ -8,7 +8,7 @@ role honest.
 """
 
 # ===================================================================================================
-from autoWordle.modules import entropy, legacy_compendium
+from autoWordle.legacy import entropy, legacy_compendium
 
 # ===================================================================================================
 

@@ -99,7 +99,11 @@ def init_app_sources(
     exhaustive_files = list(data_folder.glob("*_info.csv"))
 
     langs_raw = helpers.init_lang_app_data(
-        lang_files, exhaustive_files, conf.default_word_lengths, client=client
+        lang_files,
+        exhaustive_files,
+        conf.default_word_lengths,
+        client=client,
+        use_compendium=conf.use_compendium,
     )
     game_modes = {mode.name: mode.value for mode in statics.GameMode}
 
@@ -168,7 +172,10 @@ def refresh_lang_launcher_if_stale(
         "Detected exhaustive data for %s/%d built elsewhere - loading it", lang, word_length
     )
     fresh_launcher = helpers.LangLauncher(
-        lang_path, compute_best_opening=True, word_length=word_length
+        lang_path,
+        compute_best_opening=True,
+        word_length=word_length,
+        use_compendium=app_sources.config.use_compendium,
     )
     app_sources.langs[lang].pre_computed[str(word_length)] = schemas.PrecomputedEntry(
         path=lang_path, length=word_length, lang_launcher=fresh_launcher, has_exhaustive_data=True
@@ -579,6 +586,7 @@ def run_precompute_job(
                 compute_best_opening=True,
                 word_length=current_word_length,
                 progress_callback=progress_callback,
+                use_compendium=app_sources.config.use_compendium,
             )
 
             app_sources.langs[current_lang].pre_computed[str(current_word_length)] = (

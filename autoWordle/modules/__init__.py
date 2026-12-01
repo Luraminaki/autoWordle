@@ -1,1 +1,1 @@
-"""Core game/solver modules: statics, helpers, computing, wordle, compendium_cache."""
+"""Core game/solver modules: statics, helpers, computing, solver, wordle."""

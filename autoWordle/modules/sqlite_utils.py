@@ -2,7 +2,7 @@
 """Shared SQLite connection/query helpers for the small, per-purpose stores in this package.
 
 `session_store.SessionStore`, `precompute_store.PrecomputeJobStore`, and
-`modules.compendium_cache.CacheDB` each open their own long-lived,
+`legacy.compendium_cache.CacheDB` each open their own long-lived,
 `check_same_thread=False` connection guarded by a `threading.Lock` - this
 module holds the two pieces of that pattern that were duplicated (and, for
 pragma order, had drifted) across them.
@@ -22,7 +22,7 @@ def open_connection(db_path: str, *, wal: bool = True) -> sqlite3.Connection:
     the same file is momentarily busy (e.g. a second process opening the
     same store around the same time), and without `busy_timeout` set yet,
     that first contended call fails immediately instead of retrying.
-    `modules.compendium_cache.CacheDB` originally hit and fixed exactly this;
+    `legacy.compendium_cache.CacheDB` originally hit and fixed exactly this;
     `session_store`/`precompute_store` had drifted out of sync with that fix
     (setting `busy_timeout` last instead of first) until this was factored
     out into one place both can't drift from again.

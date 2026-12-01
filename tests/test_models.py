@@ -2,6 +2,7 @@
 """Tests for `autoWordle.app.models`."""
 
 # ===================================================================================================
+import json
 import pathlib
 
 import pytest
@@ -330,3 +331,31 @@ def test_get_initial_hints_returns_none_without_exhaustive_data(
     session = models.GameSession(meta=meta, game=wordle.Wordle(lang_launcher))
 
     assert models.get_initial_hints(session) is None
+
+
+#: Minimal valid `config.json` content, without the optional `use_compendium` key.
+BASE_CONFIG = {
+    "service_id": "wordle",
+    "logging_level": "INFO",
+    "data_folder": "data/",
+    "MAX_SESSIONS": 5,
+    "SESSION_TTL_SECONDS": 1800,
+}
+
+
+def test_app_config_use_compendium_defaults_to_false() -> None:
+    """The on-the-fly solver is the default; the compendium path is opt-in."""
+    assert schemas.AppConfig.model_validate(BASE_CONFIG).use_compendium is False
+
+
+def test_init_app_sources_forwards_use_compendium(test_app_root: pathlib.Path) -> None:
+    """`use_compendium` from `config.json` reaches every `LangLauncher`."""
+    config_file = test_app_root / "config.json"
+    config = json.loads(config_file.read_text(encoding="utf-8"))
+    _ = config_file.write_text(json.dumps({**config, "use_compendium": True}), encoding="utf-8")
+
+    app_sources = models.init_app_sources(app_root=test_app_root)
+
+    lang_launcher = app_sources.langs["mini"].pre_computed["5"].lang_launcher
+    assert lang_launcher is not None
+    assert lang_launcher.use_compendium is True

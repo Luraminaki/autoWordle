@@ -33,7 +33,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["autoWordle", "autoWordle.app", "autoWordle.modules", "autoWordle.webapp"]
+packages = ["autoWordle", "autoWordle.app", "autoWordle.legacy", "autoWordle.modules", "autoWordle.webapp"]
 
 [tool.basedpyright]
 include = ["autoWordle", "tests", "scripts"]

@@ -121,6 +121,7 @@ silent defaults for a *required* key. The version number is deliberately
 | `DEFAULT_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `60`) | Per-client-IP request budget for the API as a whole (see [ARCHITECTURE](README.md#architecture)). |
 | `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `5`) | Stricter per-client-IP budget specifically for `POST /precompute`, since a build can run for minutes of real CPU time. |
 | `default_word_lengths` | list of integers | Optional (default `[5]`) | Word length(s) every language always gets a plain, `GAME_MODE_PLAY`-capable word list built for at startup, regardless of whether exhaustive solver data has been precomputed for that length yet. |
+| `use_compendium` | boolean | Optional (default `false`) | `false`: the solver computes patterns and entropy on the fly with numpy, and "Build solver data" only writes `<file>_<N>_info.csv`. `true`: the previous design (`autoWordle/legacy/`) - a per-language `<file>_<N>_compendium.sqlite` pattern cache is built alongside it (hundreds of MB to over 1 GB) and candidates are looked up there. |
 
 Exhaustive solver data for a new language/length is always built via an
 explicit `POST /precompute` (or the "Build solver data" button), never

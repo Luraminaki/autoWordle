@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Superseded pure-Python pattern-compendium/entropy pipeline.
 
-Nothing in the running app calls this anymore - `vectorized_compendium` +
-`entropy.rank_words_by_entropy` replaced it (faster, and used directly by
-`wordle.Wordle`/`helpers.LangLauncher`). Kept only because:
+Nothing in the running app calls this - the compendium path uses
+`vectorized_compendium` + `entropy.rank_words_by_entropy` instead (faster, see
+`legacy.compendium`). Kept only because:
 
 - Tests use `build_pattern_compendium` as a brute-force reference oracle to
   verify the vectorized implementation matches it exactly.
@@ -17,7 +17,7 @@ Nothing in the running app calls this anymore - `vectorized_compendium` +
 import itertools
 from collections import Counter
 
-from autoWordle.modules import entropy
+from autoWordle.legacy import entropy
 from autoWordle.modules.computing import (
     PatternCompendium,
     Tord,

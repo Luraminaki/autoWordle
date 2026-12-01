@@ -25,14 +25,8 @@ import string
 import tempfile
 import time
 
-from autoWordle.modules import (
-    compendium_cache,
-    entropy,
-    legacy_compendium,
-    statics,
-    vectorized_compendium,
-    word_codec,
-)
+from autoWordle.legacy import compendium_cache, entropy, legacy_compendium, vectorized_compendium
+from autoWordle.modules import statics, word_codec
 
 SHIFT = ord("a") - 10
 

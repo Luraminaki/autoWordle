@@ -19,23 +19,13 @@ just with a vectorized inner loop.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-import logging
-import time
-from collections import Counter
 from collections.abc import Callable
 
 import numpy as np
 
-from autoWordle.modules import compendium_cache, statics, word_codec
+from autoWordle.legacy import compendium_cache
+from autoWordle.modules import solver, statics, word_codec
 from autoWordle.modules.computing import Tord, WordCounterByPattern
-
-logger = logging.getLogger(__name__)
-
-# How often (in wall-clock seconds) to log build progress - time-based rather
-# than every-N-guesses so the log cadence stays reasonable regardless of pool
-# size or machine speed (a 2315-word list finishes in seconds; a 7452-word
-# one at word_length=6 takes minutes).
-_PROGRESS_LOG_INTERVAL_SECONDS = 5.0
 
 # `word_codec` encodes letters as `ord(letter) - shift` with `shift = ord('a') - 10`,
 # i.e. every letter (already normalized to lowercase a-z by `unidecode` in
@@ -129,49 +119,6 @@ def _compute_patterns_for_guess(
     return pattern.astype(np.int64) @ units
 
 
-def compute_word_counter_by_pattern_cross(
-    guesses: set[Tord], targets: set[Tord]
-) -> WordCounterByPattern:
-    """Tally, per pattern, how many `targets` each of `guesses` would match.
-
-    Unlike `stream_pattern_compendium_to_cache` (one shared set, used as both
-    guesses and targets, streamed to a persisted SQLite cache), `guesses` and
-    `targets` are different sets here - e.g. the full word list scored
-    against a narrowed candidate pool (see `wordle.Wordle.submit_guess_and_pattern`'s
-    full-dictionary fallback) - and the result is purely an in-memory,
-    ephemeral ranking input for one live decision, never written to a cache.
-
-    A guess that happens to also be a member of `targets` is *not* excluded
-    (unlike `legacy_compendium.build_pattern_compendium`'s self-pair skip): guessing
-    a word that could itself be the answer legitimately produces the
-    all-EXACT pattern, and that's meaningful information to keep, not a
-    redundant self-comparison to discard.
-
-    Args:
-        guesses (set[Tord]): Candidate guesses to evaluate (e.g. the full word list).
-        targets (set[Tord]): Possible remaining answers (e.g. the current narrowed pool).
-
-    Returns:
-        WordCounterByPattern: Pattern -> {guess: occurrence count against `targets`}.
-    """
-    targets_arr = np.array(list(targets), dtype=np.int16)
-    word_length = targets_arr.shape[1]
-    letter_counts = _compute_letter_counts(targets_arr)
-
-    word_counter_by_pattern: WordCounterByPattern = {}
-
-    for guess in guesses:
-        pattern_ints = _compute_patterns_for_guess(
-            np.array(guess, dtype=np.int16), targets_arr, letter_counts
-        )
-
-        for pattern_int, count in Counter(int(p) for p in pattern_ints).items():
-            pattern_tuple = word_codec.tord_from_int(pattern_int, word_length, units=10)
-            word_counter_by_pattern.setdefault(pattern_tuple, {})[guess] = count
-
-    return word_counter_by_pattern
-
-
 def stream_pattern_compendium_to_cache(
     pool_words: set[Tord],
     cache: compendium_cache.CacheDB,
@@ -188,7 +135,7 @@ def stream_pattern_compendium_to_cache(
     `O(n**2)` `PatternCompendium` first.
 
     Logs progress (`% complete`, ETA) and, if given, calls `progress_callback`
-    with the same numbers, at most once every `_PROGRESS_LOG_INTERVAL_SECONDS`
+    with the same numbers, at most once every `solver.PROGRESS_INTERVAL_SECONDS`
     - each guess does essentially equal work (same vectorized computation
     size every iteration), so the linear `elapsed / fraction_done`
     extrapolation is accurate here, unlike most progress estimates.
@@ -244,28 +191,13 @@ def stream_pattern_compendium_to_cache(
         pending.clear()
         pending_count = 0
 
-    total_words = len(words_list)
-    tic = time.perf_counter()
-    last_log = tic
+    reporter = solver.ProgressReporter(
+        "Building pattern compendium", len(words_list), progress_callback
+    )
 
     for gi, guess in enumerate(words_list):
         pattern_ints = _compute_patterns_for_guess(words_arr[gi], words_arr, letter_counts)
-
-        now = time.perf_counter()
-        if now - last_log >= _PROGRESS_LOG_INTERVAL_SECONDS:
-            elapsed = now - tic
-            fraction_done = (gi + 1) / total_words
-            eta_seconds = (elapsed / fraction_done) - elapsed
-            logger.info(
-                "Building pattern compendium: %.1f%% (%d/%d guesses), ~%.0fs remaining",
-                fraction_done * 100,
-                gi + 1,
-                total_words,
-                eta_seconds,
-            )
-            if progress_callback is not None:
-                progress_callback(fraction_done, eta_seconds)
-            last_log = now
+        reporter.advance(gi + 1)
 
         order = np.argsort(pattern_ints, kind="stable")
         sorted_patterns = pattern_ints[order]

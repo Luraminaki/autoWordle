@@ -114,9 +114,8 @@ def main() -> None:
     best_opening = True
     max_chars = 5
     max_tries = 6
-    threads = 0
 
-    language_launcher = helpers.LangLauncher(file_path, best_opening, max_chars, threads)
+    language_launcher = helpers.LangLauncher(file_path, best_opening, max_chars)
     max_games = 5  # len(language_launcher.words) # 0 and 1 are forbidden !
 
     if max_games <= 1:

@@ -544,3 +544,27 @@ def test_precompute_progress_reports_not_found_for_unrequested_combo(client: Tes
         line = next(line for line in stream.iter_lines() if line.startswith("data: "))
 
     assert json.loads(line[len("data: ") :])["status"] == "not_found"
+
+
+#: The SOLVE-mode guess whose all-green pattern is submitted (a word of the mini list).
+ALL_GREEN_GUESS = "crane"
+#: Emoji pattern of a guess that is the answer.
+ALL_GREEN_PATTERN = "🟩🟩🟩🟩🟩"
+
+
+def test_get_guess_stats_all_green_keeps_the_guess_as_sole_candidate(client: TestClient) -> None:
+    """An all-green pattern reports the guess as the last candidate, not "no candidates"."""
+    _ = client.post("/api/app/precompute", json={"lang": "mini", "word_length": 5})
+    session_uuid = client.post(
+        "/api/app/create_game_session",
+        json={"lang": "mini", "word_length": 5, "game_mode": "GAME_MODE_SOLVE"},
+    ).json()["session_uuid"]
+
+    body = client.post(
+        "/api/app/get_guess_stats",
+        json={"session_uuid": session_uuid, "word": ALL_GREEN_GUESS, "pattern": ALL_GREEN_PATTERN},
+    ).json()
+
+    assert body["status"] == "SUCCESS"
+    assert body["guess_stats"]["pool_words"] == [{"crane": 0.0}]
+    assert body["guess_stats"]["best_guess"] == {"crane": 0.0}

@@ -3,7 +3,7 @@
 
 Replaces a process-local `dict` for `APP_SESSIONS`: sessions now survive app
 restarts, and (thanks to WAL mode + a shared file, the same approach already
-proven in `modules.compendium_cache`) work correctly if the app ever runs
+proven in `legacy.compendium_cache`) work correctly if the app ever runs
 behind multiple `uvicorn` workers, since every read/write goes through
 SQLite rather than an in-memory cache only one worker would see.
 

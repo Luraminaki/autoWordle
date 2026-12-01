@@ -9,19 +9,17 @@ import logging
 import random
 import time
 
-from autoWordle.modules import computing, entropy, helpers, statics, vectorized_compendium
+from autoWordle.modules import computing, helpers, solver, statics
 
 logger = logging.getLogger(__name__)
 
 # Above this pool size, only pool members are considered as the next guess
-# (today's behavior, cheap: O(pool_size**2)). At or below it, every word in
-# the language is also scored against the current pool (`best_guesses`) -
-# benchmarked at a near-fixed ~400-500ms regardless of pool size (dominated
-# by the per-guess Python loop over the whole dictionary, not pool size), so
-# it's only worth paying for once the pool is small enough that a same-family
-# cluster (e.g. "wight"/"tight"/"night"/"might"/"fight") is actually plausible
-# - comfortably covers the failure range observed in a real 2315-game
-# self-play run (pool sizes 2-9 at the point of failure).
+# (cheap: O(pool_size**2)). At or below it, every word in the language is also
+# scored against the current pool (`best_guesses`) - O(dictionary * pool), about
+# 10-60ms with `solver` - only worth paying for once the pool is small enough
+# that a same-family cluster (e.g. "wight"/"tight"/"night"/"might"/"fight") is
+# actually plausible: comfortably covers the failure range observed in a real
+# 2315-game self-play run (pool sizes 2-9 at the point of failure).
 _FULL_SCAN_POOL_THRESHOLD = 50
 
 
@@ -32,7 +30,8 @@ class Wordle:
         """Start a new game against `language_launcher`'s word list.
 
         Args:
-            language_launcher (helpers.LangLauncher): Loaded word list (and, if available, exhaustive solver data).
+            language_launcher (helpers.LangLauncher): Loaded word list (and, if available,
+                exhaustive solver data).
         """
         self.language_launcher: helpers.LangLauncher = language_launcher
 
@@ -102,33 +101,15 @@ class Wordle:
             logger.info("Pool words is empty")
             return None
 
-        pool_words = self.language_launcher.get_matching_words(guess, pattern)
-
-        self.pool_words = self.pool_words.intersection(pool_words)
+        self.pool_words = self.language_launcher.narrow_candidates(self.pool_words, guess, pattern)
 
         if not self.pool_words:
             logger.info("Pool words is empty")
             return None
 
-        # Vectorized cross-counter with guesses == targets == pool, instead of
-        # the pure-Python legacy_compendium.build_pattern_compendium +
-        # legacy_compendium.compute_words_information pipeline this replaced -
-        # benchmarked ~2.4x faster on the real wordle.txt dictionary, and as a
-        # side effect also correctly includes each guess's own "self-match"
-        # outcome (guessing pool word W when the answer actually is W), which
-        # build_pattern_compendium's permutation-based construction always
-        # excluded - a uniform, ranking-preserving entropy increase (verified:
-        # the exact `-(1/n)*log2(1/n)` self-match contribution), not a bug fix
-        # that changes anything's relative order.
-        pool_counter = vectorized_compendium.compute_word_counter_by_pattern_cross(
-            self.pool_words, self.pool_words
-        )
-        pool_words_information = entropy.rank_words_by_entropy(
-            self.pool_words,
-            pool_counter,
-            self.language_launcher.threads,
-            nbr_words=len(self.pool_words),
-        )
+        # Each guess's own "self-match" outcome (guessing pool word W when the
+        # answer actually is W) counts here: it is real information.
+        pool_words_information = solver.rank_by_entropy(sorted(self.pool_words), self.pool_words)
 
         self.information = -computing.safe_log2(1.0 / float(len(pool_words_information)))
 
@@ -139,19 +120,11 @@ class Wordle:
         # eliminate one candidate per guess), also score every word in the
         # language against the current pool - a word outside the family that
         # tests several of the differentiating letters at once can split it
-        # in one guess instead. Gated by size: benchmarked at a near-fixed
-        # ~400-500ms regardless of pool size, so not worth paying for on
-        # every turn (see `_FULL_SCAN_POOL_THRESHOLD`).
+        # in one guess instead (see `_FULL_SCAN_POOL_THRESHOLD`).
         self.best_guesses = pool_words_information
         if 1 < len(self.pool_words) <= _FULL_SCAN_POOL_THRESHOLD:
-            dictionary_counter = vectorized_compendium.compute_word_counter_by_pattern_cross(
-                self.language_launcher.words, self.pool_words
-            )
-            self.best_guesses = entropy.rank_words_by_entropy(
-                self.language_launcher.words,
-                dictionary_counter,
-                self.language_launcher.threads,
-                nbr_words=len(self.pool_words),
+            self.best_guesses = solver.rank_by_entropy(
+                self.language_launcher.sorted_words, self.pool_words
             )
 
         tac = time.perf_counter() - tic

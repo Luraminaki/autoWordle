@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `autoWordle.modules.compendium_cache.CacheDB`.
+"""Tests for `autoWordle.legacy.compendium_cache.CacheDB`.
 
 Replaces the old ad-hoc `scripts/testouille_cache.py` smoke test with real,
 isolated (tmp_path-based) coverage - including a regression test for the
@@ -12,7 +12,7 @@ connection in unsafe/exclusive mode after any write.
 import pathlib
 import threading
 
-from autoWordle.modules import compendium_cache
+from autoWordle.legacy import compendium_cache
 
 # ===================================================================================================
 

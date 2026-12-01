@@ -52,6 +52,9 @@ class AppConfig(BaseModel):
     # never build a `LangLauncher` for any language at all - not even for
     # GAME_MODE_PLAY, which needs nothing but the plain word list.
     default_word_lengths: tuple[int, ...] | list[int] = Field(default_factory=lambda: [5])
+    # Back the solver with a precomputed per-language SQLite pattern compendium
+    # (`autoWordle.legacy`) instead of computing patterns on the fly with numpy.
+    use_compendium: bool = False
 
 
 class PrecomputedEntry(BaseModel):

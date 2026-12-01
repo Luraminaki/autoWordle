@@ -8,9 +8,9 @@ reason: this app can run multiple `uvicorn` workers, so an in-memory dict
 wouldn't be visible across them.
 
 The table does triple duty:
-- **Progress/ETA storage**, updated periodically from
-  `vectorized_compendium.stream_pattern_compendium_to_cache`'s
-  `progress_callback` - what the SSE endpoint reads from.
+- **Progress/ETA storage**, updated periodically through the build's
+  `progress_callback` (see `solver.ProgressReporter`) - what the SSE endpoint
+  reads from.
 - **Mutual exclusion**, via the `PRIMARY KEY (lang, word_length)` plus the
   "is anything else already running" check in `request()` - never build the
   same `(lang, word_length)` twice, and cap global concurrency at 1 (two
@@ -39,8 +39,8 @@ logger = logging.getLogger(__name__)
 # A 'running' row untouched for longer than this is assumed abandoned (the
 # worker that owned it crashed/restarted) and can be reclaimed by a fresh
 # request - 6x the compute loop's own progress-heartbeat interval
-# (`vectorized_compendium._PROGRESS_LOG_INTERVAL_SECONDS`, 5s), a generous
-# margin against a slow-but-still-alive build being mistaken for abandoned.
+# (`solver.PROGRESS_INTERVAL_SECONDS`, 5s), a generous margin against a
+# slow-but-still-alive build being mistaken for abandoned.
 _STALE_TIMEOUT_SECONDS = 30.0
 
 # A DONE/FAILED row untouched for longer than this is prunable - generous

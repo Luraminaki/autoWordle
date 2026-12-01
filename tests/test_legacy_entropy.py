@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Tests for `autoWordle.modules.entropy`."""
+"""Tests for `autoWordle.legacy.entropy`."""
 
 # ===================================================================================================
 import pytest
 
-from autoWordle.modules import entropy, legacy_compendium
+from autoWordle.legacy import entropy, legacy_compendium
 
 # ===================================================================================================
 

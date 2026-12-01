@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `autoWordle.modules.vectorized_compendium`."""
+"""Tests for `autoWordle.legacy.vectorized_compendium`."""
 
 # ===================================================================================================
 import pathlib
@@ -7,14 +7,8 @@ import pathlib
 import numpy as np
 import pytest
 
-from autoWordle.modules import (
-    compendium_cache,
-    computing,
-    legacy_compendium,
-    statics,
-    vectorized_compendium,
-    word_codec,
-)
+from autoWordle.legacy import compendium_cache, legacy_compendium, vectorized_compendium
+from autoWordle.modules import computing, solver, statics, word_codec
 
 # ===================================================================================================
 
@@ -89,8 +83,7 @@ def test_reused_letter_counts_gives_same_results_across_different_guesses(
     mini_words_file: pathlib.Path,
 ) -> None:
     # Regression test: letter_counts is computed once and reused for every
-    # guess in the real callers (stream_pattern_compendium_to_cache,
-    # compute_word_counter_by_pattern_cross) - confirm reusing the same
+    # guess in the real caller (stream_pattern_compendium_to_cache) - confirm reusing the same
     # precomputed array for multiple, different guesses against the same
     # pool still gives each guess its own correct, independent pattern
     # (nothing about the shared `letter_counts` leaks between guesses).
@@ -109,40 +102,6 @@ def test_reused_letter_counts_gives_same_results_across_different_guesses(
                 continue
             expected = word_codec.tord_to_int(computing.compute_pattern(guess=guess, word=word), 10)
             assert int(actual[wi]) == expected
-
-
-def test_compute_word_counter_by_pattern_cross_matches_brute_force(
-    mini_words_file: pathlib.Path,
-) -> None:
-    words = list(word_codec.get_words_list(mini_words_file, word_length=5, shift=ord("a") - 10))
-    guesses = set(words)
-    targets = set(words[:6])  # a narrowed pool subset, distinct from the full guess set
-
-    actual = vectorized_compendium.compute_word_counter_by_pattern_cross(guesses, targets)
-
-    expected: dict[tuple[int, ...], dict[tuple[int, ...], int]] = {}
-    for guess in guesses:
-        for target in targets:
-            pattern = computing.compute_pattern(guess=guess, word=target)
-            expected.setdefault(pattern, {})[guess] = expected.get(pattern, {}).get(guess, 0) + 1
-
-    assert actual == expected
-
-
-def test_compute_word_counter_by_pattern_cross_includes_self_match(
-    mini_words_file: pathlib.Path,
-) -> None:
-    # Unlike `legacy_compendium.build_pattern_compendium`'s self-pair skip, a guess
-    # that's also a target should register its own all-EXACT match - that's
-    # meaningful information (this guess could itself be the answer), not a
-    # redundant self-comparison to discard.
-    words = list(word_codec.get_words_list(mini_words_file, word_length=5, shift=ord("a") - 10))
-    target = words[0]
-
-    counter = vectorized_compendium.compute_word_counter_by_pattern_cross({target}, {target})
-
-    all_exact = (statics.StatusLetter.EXACT.value,) * 5
-    assert counter[all_exact][target] == 1
 
 
 def test_stream_pattern_compendium_matches_full_compendium(
@@ -193,9 +152,9 @@ def test_stream_pattern_compendium_calls_progress_callback(
     tmp_path: pathlib.Path, mini_words_file: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Force the callback to fire on every guess (instead of waiting
-    # `_PROGRESS_LOG_INTERVAL_SECONDS` between calls) so this test doesn't
+    # `PROGRESS_INTERVAL_SECONDS` between calls) so this test doesn't
     # depend on wall-clock timing.
-    monkeypatch.setattr(vectorized_compendium, "_PROGRESS_LOG_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(solver, "PROGRESS_INTERVAL_SECONDS", 0.0)
 
     words = word_codec.get_words_list(mini_words_file, word_length=5, shift=ord("a") - 10)
     patterns = [word_codec.tord_to_int(pattern, 10) for pattern in statics.pattern_permutations(5)]
