@@ -1,5 +1,81 @@
 # CHANGELOG
 
+- 0.4.0: On-the-fly solver, bug fixes, and an API/config clean-up.
+  - **Solver**: a new numpy solver (`modules/solver.py`) computes patterns
+    and rankings on the fly, so "Build solver data" now takes seconds and
+    writes only `<list>_<N>_info.csv`: `wordle.txt` at 5 letters went from
+    5 s and 102 MB on disk to 0.22 s, `en.txt` at 6 letters from 60 s and
+    1.18 GB to 2.3 s. Turns are much faster too (a late-game Assisted turn:
+    188 -> 6.3 ms on `wordle.txt`, 686 -> 17 ms on `en.txt` at 6 letters),
+    and a worker's peak memory over 40 games went from 199 to 81 MB. The
+    previous SQLite compendium design moved to `autoWordle/legacy/`, still
+    available with the new `use_compendium` config key (default `false`).
+    Solver data is not shipped with the repository: it's built on first use
+    (see [THE SOLVER](README.md#the-solver)).
+  - **Better guesses**: on equal information, the suggested guess is now
+    one that can still be the answer (average game on 40 seeded Assisted
+    `wordle.txt` games: 3.65 -> 3.35 guesses).
+  - **Frontend**: a "?" How-to-play guide in the header (game modes, every
+    field of the hints panel); Assisted mode shows its hints from the start
+    of the game (new `POST /get_initial_hints`); on-screen keys give visible
+    press feedback; centered game and Solve screens.
+  - **Fixes**:
+    - An all-green guess in Solve/Assisted showed "No matching candidates".
+    - A pattern no candidate matches (a typo in Solve) emptied the pool and
+      broke every later guess of the session; it's now refused and the
+      session is left as it was.
+    - Reset didn't clear the previous hints in Assisted mode, and allowed
+      switching to Solve/Assisted without solver data (it now checks the
+      mode like creation does).
+    - The "Build solver data" button left Start disabled after the build.
+    - Elimination suggestions were labelled one too high (a 5-letter game's
+      best group showed "6"); they're now listed from most to least letters
+      covered. Letters known from several guesses were counted twice, and
+      the hints flagged letters as repeated when they weren't.
+    - Running out of tries reported `INVALID_WORD` instead of
+      `NO_TRIES_REMAINING`.
+    - Fast clicks after a Reset or New game could apply a stale answer to
+      the new game.
+    - The shipped `MAX_SESSIONS` was 5: a sixth concurrent game was refused.
+      It's now 200, and a full store evicts the least recently active
+      session instead of refusing new ones.
+    - On Render every visitor shared one rate-limit budget (Render's proxy
+      address); limits are now per visitor (see `client_ip_header` below).
+      Rate-limit windows no longer jump with the system clock.
+    - Huge word lengths are refused (a length of 21 exhausted the server's
+      memory): see `min_word_length`/`max_word_length` below.
+    - Startup crashed on a language file name containing an underscore
+      (`en_gb.txt`), and `en` picked up `ten`'s solver data.
+    - Solver data is written atomically (a crash or another worker can no
+      longer leave or read a half-written file), and SQLite updates (session
+      limit, build queue) run in real transactions.
+    - A build left stuck by a crashed worker no longer blocks the queue,
+      solver data built by another worker is seen without a restart, and
+      a failed build no longer sends internal error details to the browser.
+    - Log files: each process writes its own `autoWordle.<pid>.log` (workers
+      used to race on one file's rotation).
+    - A `max_tries` over 50 showed "[object Object]" instead of the
+      validation message.
+    - The self-play script's median and failure counts were wrong.
+  - **API**: CORS removed (the frontend is same-origin). New error codes
+    `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
+    session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Unexpected
+    errors are HTTP 500 with `{"status": "ERROR", "error": "INTERNAL_ERROR"}`,
+    invalid requests (including malformed patterns and `max_tries` over 50)
+    HTTP 422. `/get_word_to_guess` answers in every mode (a deliberate
+    debug cheat). `/docs` shows the real version. See [API](README.md#api).
+  - **Config** (see [config.json reference](INSTALL.md#configjson-reference)):
+    new `min_word_length`/`max_word_length` (default 4-8),
+    `client_ip_header` (default `"CF-Connecting-IP"`; set it to `null` when
+    not behind Cloudflare) and `use_compendium`. Unknown keys are now
+    rejected at startup (remove `compute_best_opening` from an old
+    `config.json`), and so is an invalid `logging_level`.
+  - **Deployment and tooling**: `uvicorn` is a declared dependency, runtime
+    dependencies have upper bounds, and INSTALL documents the Render setup
+    (one worker; data lost on restart). Dev tools now include
+    `basedpyright`, `pylint`, `radon`, `vulture` and `httpx2` (replacing
+    `httpx`); warnings fail the test suite, and convention tests check
+    docstrings, dead code, duplication and complexity.
 - 0.3.1: Backend hardening and frontend polish.
   Every API route is now rate-limited per client IP (`DEFAULT_RATE_LIMIT_PER_MINUTE`,
   default 60/min), with a stricter dedicated limit on `POST /precompute`
