@@ -4,6 +4,8 @@
 import importlib.metadata
 from typing import TYPE_CHECKING
 
+import pytest
+
 from autoWordle.modules import statics
 from tests.api_support import (
     ACTIVE_GAMES_URL,
@@ -19,7 +21,17 @@ from tests.api_support import (
     new_session,
     post_session,
 )
-from tests.support import ALL_GREEN, DISTRIBUTION, GUESS, LANG, MINI_WORDS_FILE, SESSION_TTL_SECONDS
+from tests.support import (
+    ALL_GREEN,
+    DISTRIBUTION,
+    GUESS,
+    LANG,
+    MINI_WORDS_FILE,
+    OTHER_WORD_LENGTH,
+    SESSION_TTL_SECONDS,
+    UNKNOWN_LANG,
+    WORD_LENGTH,
+)
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -106,13 +118,13 @@ def test_submit_guess_reports_no_tries_remaining_distinctly(client: "TestClient"
 def test_submit_guess_refuses_a_word_outside_the_list_without_using_a_try(
     client: "TestClient",
 ) -> None:
-    """An unknown word is INVALID_WORD, naming the word, and costs no try."""
+    """An unknown word is INVALID_WORD, without echoing the word back, and costs no try."""
     session_uuid = new_session(client)
 
     body = post_session(client, SUBMIT_URL, session_uuid, word=NOT_A_WORD)
     stats = post_session(client, SESSION_STATS_URL, session_uuid)["session_stats"]
 
-    assert (body["status"], body["error"]) == ("ERROR", f"INVALID_WORD {NOT_A_WORD}")
+    assert (body["status"], body["error"]) == ("ERROR", "INVALID_WORD")
     assert stats["current_tries"] == 0
 
 
@@ -122,7 +134,19 @@ def test_solve_session_needs_solver_data(client: "TestClient") -> None:
 
     assert body["status"] == "ERROR"
     assert body["session_uuid"] is None
-    assert "exhaustive solver data" in body["error"]
+    assert body["error"] == "SOLVER_DATA_MISSING"
+
+
+@pytest.mark.parametrize(
+    ("lang", "word_length"), [(UNKNOWN_LANG, WORD_LENGTH), (LANG, OTHER_WORD_LENGTH)]
+)
+def test_create_refuses_a_language_or_length_without_a_word_list(
+    client: "TestClient", lang: str, word_length: int
+) -> None:
+    """An unknown language, or a length the language has no word of, has its own code."""
+    body = create_session(client, lang=lang, word_length=word_length)
+
+    assert (body["status"], body["error"]) == ("ERROR", "UNAVAILABLE_LANGUAGE_LENGTH")
 
 
 def test_delete_game_session_forgets_the_session(client: "TestClient") -> None:

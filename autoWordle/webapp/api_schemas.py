@@ -9,8 +9,6 @@ models (`AppConfig`, `AppSources`, `GameSessionMeta`, `GuessStats`, ...) that
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-import enum
-
 from pydantic import BaseModel, Field
 
 from autoWordle.app.schemas import AppSourcesClientView, GameSessionMeta, GuessStats
@@ -23,23 +21,6 @@ MAX_TRIES_LIMIT = 50
 MAX_LANG_LENGTH = 64
 # A guess pattern: one feedback emoji per letter, nothing else.
 _PATTERN_REGEX = f"^[{statics.PATTERN_EMOJI}]+$"
-
-
-class ErrorCode(enum.StrEnum):
-    """Machine-readable `error` values of a failed (`status == ERROR`) response."""
-
-    # The session doesn't exist (never did, expired, deleted or evicted).
-    SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
-    # Another request changed the session between this one's load and save.
-    SESSION_CONFLICT = "SESSION_CONFLICT"
-    # The word length is outside the configured `min_word_length`..`max_word_length`.
-    WORD_LENGTH_OUT_OF_RANGE = "WORD_LENGTH_OUT_OF_RANGE"
-    # A guess or pattern doesn't have the session's word length.
-    INVALID_LENGTH = "INVALID_LENGTH"
-    INVALID_WORD = "INVALID_WORD"
-    NO_TRIES_REMAINING = "NO_TRIES_REMAINING"
-    # Anything unexpected - the details are only in the server log.
-    INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
 class StatusResponse(BaseModel):

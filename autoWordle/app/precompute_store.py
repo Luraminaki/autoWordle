@@ -63,9 +63,6 @@ STALE_TIMEOUT_SECONDS = 30.0
 # create_game_session calls SessionStore.delete_expired.
 FINISHED_RETENTION_SECONDS = 3600.0
 
-#: Error recorded on a running job whose worker went silent (see `reclaim_stale_running`).
-STALLED_BUILD_ERROR = "Build appears to have stalled (worker unresponsive) and was marked failed."
-
 
 #: Matches the row a `ClaimedJob` still owns: running, under its `run_id` (see `ClaimedJob.key`).
 _OWNED_ROW = (
@@ -339,18 +336,18 @@ class PrecomputeJobStore:
             job, "status = ?, fraction_done = 1.0", (statics.PrecomputeStatus.DONE.value,)
         )
 
-    def mark_failed(self, job: ClaimedJob, error: str) -> ClaimedJob | None:
+    def mark_failed(self, job: ClaimedJob, error: statics.ErrorCode) -> ClaimedJob | None:
         """Mark a job failed, then claim the next queued job if any.
 
         Args:
             job (ClaimedJob): The job that failed.
-            error (str): Error description.
+            error (statics.ErrorCode): Why it failed (shown to the client).
 
         Returns:
             ClaimedJob | None: See `_finish`.
         """
         return self._finish(
-            job, "status = ?, error = ?", (statics.PrecomputeStatus.FAILED.value, error)
+            job, "status = ?, error = ?", (statics.PrecomputeStatus.FAILED.value, error.value)
         )
 
     def get_status(self, lang: str, word_length: int) -> PrecomputeJobStatus | None:
@@ -456,7 +453,7 @@ class PrecomputeJobStore:
                 + "WHERE status = ? AND (? - updated_timestamp) > ?",
                 (
                     statics.PrecomputeStatus.FAILED.value,
-                    STALLED_BUILD_ERROR,
+                    statics.ErrorCode.BUILD_STALLED.value,
                     now,
                     statics.PrecomputeStatus.RUNNING.value,
                     now,

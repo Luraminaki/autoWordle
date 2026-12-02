@@ -29,7 +29,7 @@ FRACTION = 0.42
 #: Time left a running job reports with `FRACTION`.
 ETA_SECONDS = 12.3
 #: Error recorded for a failed build.
-FAILURE = "boom"
+FAILURE = statics.ErrorCode.BUILD_FAILED
 #: Past this idle time a running job is stale (`STALE_TIMEOUT_SECONDS` is a strict bound).
 STALE_AGE = precompute_store.STALE_TIMEOUT_SECONDS + 1
 
@@ -190,7 +190,7 @@ def test_mark_failed_records_error_and_dispatches_next(
     assert _combo(store.mark_failed(first, FAILURE)) == SECOND
 
     failed = _job(store, FIRST)
-    assert (failed.status, failed.error) == (statics.PrecomputeStatus.FAILED, FAILURE)
+    assert (failed.status, failed.error) == (statics.PrecomputeStatus.FAILED, "BUILD_FAILED")
 
 
 def test_stale_running_job_is_reclaimed_by_a_new_request(

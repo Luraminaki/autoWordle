@@ -102,21 +102,21 @@ def test_init_app_sources_forwards_use_compendium(tmp_path: "pathlib.Path") -> N
     assert mini_launcher(sources.init_app_sources(app_root=app_root)).use_compendium is True
 
 
-def test_create_game_session_rejects_missing_lang_launcher() -> None:
-    """No launcher (unknown language or length) means no session."""
-    with pytest.raises(models.GameSessionNotAllowedError):
-        _ = models.create_game_session(LANG, WORD_LENGTH, None, statics.GameMode.GAME_MODE_PLAY)
+@pytest.mark.parametrize(
+    "game_mode", [statics.GameMode.GAME_MODE_SOLVE, statics.GameMode.GAME_MODE_ASSISTED]
+)
+def test_mode_refusal_needs_exhaustive_data_for_the_solver_modes(
+    launcher: "helpers.LangLauncher", game_mode: statics.GameMode
+) -> None:
+    """SOLVE and ASSISTED need a ranking (SOLVE without one used to return `{}`, failing later)."""
+    assert models.mode_refusal(launcher, game_mode) == statics.ErrorCode.SOLVER_DATA_MISSING
 
 
-def test_create_game_session_rejects_solve_mode_without_exhaustive_data(
+def test_mode_refusal_allows_play_mode_without_exhaustive_data(
     launcher: "helpers.LangLauncher",
 ) -> None:
-    """SOLVE without a ranking is refused (it used to return `{}` and fail later)."""
-    with pytest.raises(models.GameSessionNotAllowedError):
-        _ = _session(
-            launcher,
-            statics.GameMode.GAME_MODE_SOLVE,
-        )
+    """PLAY needs nothing but the word list."""
+    assert models.mode_refusal(launcher, statics.GameMode.GAME_MODE_PLAY) is None
 
 
 def test_create_game_session_allows_play_mode_without_exhaustive_data(
@@ -129,7 +129,7 @@ def test_create_game_session_allows_play_mode_without_exhaustive_data(
     assert session.meta.current_tries == 0
 
 
-def test_submit_guess_rejects_solve_mode(tmp_path: "pathlib.Path") -> None:
+def test_guess_refusal_rejects_solve_mode(tmp_path: "pathlib.Path") -> None:
     """SOLVE plays an external puzzle: submitting against the internal word is refused.
 
     Otherwise the guess would get a meaningless pattern and be recorded twice
@@ -137,20 +137,17 @@ def test_submit_guess_rejects_solve_mode(tmp_path: "pathlib.Path") -> None:
     """
     session = _session(build_mini_launcher(tmp_path), statics.GameMode.GAME_MODE_SOLVE)
 
-    with pytest.raises(models.GameSessionNotAllowedError):
-        _ = models.submit_guess(session, GUESS)
-
-    assert session.meta.guesses == []
-    assert session.meta.current_tries == 0
+    assert models.guess_refusal(session) == statics.ErrorCode.SUBMIT_IN_SOLVE_MODE
 
 
-def test_submit_guess_raises_when_no_tries_remaining(launcher: "helpers.LangLauncher") -> None:
-    """Out of tries raises its own error, distinct from an invalid word's `None`."""
+def test_guess_refusal_once_no_tries_remain(launcher: "helpers.LangLauncher") -> None:
+    """Out of tries has its own code, distinct from an invalid word's `None`."""
     session = _session(launcher, max_tries=ONE_TRY)
+    assert models.guess_refusal(session) is None
+
     _ = models.submit_guess(session, GUESS)
 
-    with pytest.raises(models.NoTriesRemainingError):
-        _ = models.submit_guess(session, GUESS)
+    assert models.guess_refusal(session) == statics.ErrorCode.NO_TRIES_REMAINING
 
 
 def test_submit_guess_and_get_stats_round_trip(launcher: "helpers.LangLauncher") -> None:
@@ -192,22 +189,6 @@ def test_reset_game_session_starts_over_with_the_new_settings(
     )
     assert (meta.current_tries, meta.guesses, meta.patterns) == (0, [], [])
     assert len(session.game.pool_words) == MINI_WORD_COUNT
-
-
-def test_reset_game_session_refused_leaves_the_session_untouched(
-    launcher: "helpers.LangLauncher",
-) -> None:
-    """A refused reset (SOLVE without a ranking) changes nothing."""
-    session = _session(launcher)
-    _ = models.submit_guess(session, GUESS)
-
-    with pytest.raises(models.GameSessionNotAllowedError):
-        models.reset_game_session(session, statics.GameMode.GAME_MODE_SOLVE)
-
-    assert (session.meta.game_mode, session.meta.guesses) == (
-        statics.GameMode.GAME_MODE_PLAY,
-        [GUESS],
-    )
 
 
 def test_refresh_lang_launcher_picks_up_a_build_from_another_worker(

@@ -171,7 +171,7 @@ def test_failed_build_streams_a_generic_message(
             "fraction_done": 0.0,
             "eta_seconds": 0.0,
             "position": None,
-            "error": precompute_jobs.PRECOMPUTE_FAILURE_MESSAGE,
+            "error": "BUILD_FAILED",
         }
     ]
 
@@ -188,11 +188,14 @@ def test_precompute_prunes_old_finished_jobs(
     assert state.jobs.get_status(LANG, OTHER_WORD_LENGTH) is None
 
 
-def test_precompute_refuses_an_unknown_language(client: "TestClient") -> None:
-    """An unknown language is refused by name, and no job is created."""
+def test_precompute_refuses_an_unknown_language(
+    client: "TestClient", state: "app_state.AppState"
+) -> None:
+    """An unknown language is refused with its code, and no job is created."""
     body = request_precompute(client, lang=UNKNOWN_LANG)
 
-    assert (body["status"], body["error"]) == ("ERROR", f"Unknown language {UNKNOWN_LANG!r}")
+    assert (body["status"], body["error"]) == ("ERROR", "UNKNOWN_LANGUAGE")
+    assert state.jobs.get_status(UNKNOWN_LANG, WORD_LENGTH) is None
 
 
 def test_precompute_reclaims_a_stale_job_and_schedules_the_promoted_one(

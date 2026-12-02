@@ -5,10 +5,12 @@ Each set lists the fields a frontend module dereferences: a renamed or dropped
 field breaks the page silently (`undefined`), so it must break a test instead.
 """
 
+import pathlib
 from typing import TYPE_CHECKING
 
 import pytest
 
+from autoWordle import main
 from autoWordle.modules import statics
 from autoWordle.webapp import precompute_views
 from tests.api_support import (
@@ -155,3 +157,13 @@ def test_queued_event_carries_the_running_job_fields(state: "app_state.AppState"
 
     assert _missing(SSE_EVENT_FIELDS | {"current_job"}, payload) == set()
     assert _missing(SSE_CURRENT_JOB_FIELDS, payload["current_job"]) == set()
+
+
+#: The frontend module that turns error codes into sentences.
+API_JS = pathlib.Path(__file__).parents[1] / main.FRONTEND_DIR / "js" / "api.js"
+
+
+@pytest.mark.parametrize("code", list(statics.ErrorCode))
+def test_every_error_code_has_a_frontend_message(code: statics.ErrorCode) -> None:
+    """`api.js` has a sentence for every code, or the player would see the raw code."""
+    assert f"\n  {code.value}: " in API_JS.read_text(encoding="utf-8")

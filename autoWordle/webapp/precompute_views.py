@@ -60,9 +60,7 @@ def precompute(
     """
     response_type = api_schemas.PrecomputeResponse
     if not api_views.word_length_allowed(state.app_sources.config, request.word_length):
-        return api_views.error_response(
-            response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE
-        )
+        return api_views.error_response(response_type, statics.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
 
     # Lazily purge finished job rows, or they accumulate forever.
     _ = state.jobs.prune_finished(precompute_store.FINISHED_RETENTION_SECONDS)
@@ -78,12 +76,12 @@ def precompute(
         )
 
     lang = request.lang.lower()
-    try:
-        result = precompute_jobs.request_precompute(
-            state.app_sources, state.jobs, lang, request.word_length
-        )
-    except precompute_jobs.PrecomputeNotAllowedError as err:
-        return api_views.error_response(response_type, str(err))
+    if lang not in state.app_sources.langs:
+        return api_views.error_response(response_type, statics.ErrorCode.UNKNOWN_LANGUAGE)
+
+    result = precompute_jobs.request_precompute(
+        state.app_sources, state.jobs, lang, request.word_length
+    )
 
     if result.job is not None:
         background_tasks.add_task(
@@ -203,7 +201,7 @@ async def _guarded_events(events: "AsyncIterator[str]") -> "AsyncIterator[str]":
     # handler can no longer answer: the stream itself must tell the client.
     except Exception:  # pylint: disable=broad-exception-caught  # see the comment above
         logger.exception("Precompute progress stream failed")
-        yield _sse_event({"status": "error", "error": api_schemas.ErrorCode.INTERNAL_ERROR})
+        yield _sse_event({"status": "error", "error": statics.ErrorCode.INTERNAL_ERROR})
 
 
 async def _single_event(payload: dict) -> "AsyncIterator[str]":
@@ -239,7 +237,7 @@ async def precompute_progress(
         StreamingResponse: The `text/event-stream` of progress events.
     """
     if not api_views.word_length_allowed(state.app_sources.config, word_length):
-        refused = {"status": "error", "error": api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE}
+        refused = {"status": "error", "error": statics.ErrorCode.WORD_LENGTH_OUT_OF_RANGE}
         return StreamingResponse(_single_event(refused), media_type="text/event-stream")
 
     events = _guarded_events(_progress_events(state, lang.lower(), word_length))

@@ -11,7 +11,6 @@ from autoWordle.webapp import app_state
 from tests.support import (
     LANG,
     OTHER_WORD_LENGTH,
-    UNKNOWN_LANG,
     WORD_LENGTH,
     claim_job,
     mini_launcher,
@@ -54,16 +53,6 @@ def _status(jobs: precompute_store.PrecomputeJobStore, word_length: int) -> tupl
     return job.status.value, job.error
 
 
-def test_request_refuses_an_unknown_language(
-    app_sources: "schemas.AppSources", jobs: precompute_store.PrecomputeJobStore
-) -> None:
-    """An unknown language is refused before any job is recorded."""
-    with pytest.raises(precompute_jobs.PrecomputeNotAllowedError, match=UNKNOWN_LANG):
-        _ = precompute_jobs.request_precompute(app_sources, jobs, UNKNOWN_LANG, WORD_LENGTH)
-
-    assert jobs.get_status(UNKNOWN_LANG, WORD_LENGTH) is None
-
-
 def test_run_hands_the_queue_on_after_a_successful_build(
     app_sources: "schemas.AppSources", jobs: precompute_store.PrecomputeJobStore
 ) -> None:
@@ -80,7 +69,7 @@ def test_run_hands_the_queue_on_after_a_successful_build(
     assert _status(jobs, WORD_LENGTH) == ("done", "")
     assert _status(jobs, OTHER_WORD_LENGTH) == (
         "failed",
-        precompute_jobs.PRECOMPUTE_FAILURE_MESSAGE,
+        "BUILD_FAILED",
     )
     assert mini_launcher(app_sources).words_information
 
@@ -96,7 +85,7 @@ def test_run_hands_the_queue_on_after_a_failed_build(
 
     assert _status(jobs, OTHER_WORD_LENGTH) == (
         "failed",
-        precompute_jobs.PRECOMPUTE_FAILURE_MESSAGE,
+        "BUILD_FAILED",
     )
     assert _status(jobs, WORD_LENGTH) == ("done", "")
     assert jobs.get_running_job() is None

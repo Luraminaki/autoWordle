@@ -187,19 +187,19 @@ def test_reset_into_solve_mode_needs_solver_data(client: TestClient) -> None:
     stats = post_session(client, SESSION_STATS_URL, session_uuid)
 
     assert body["status"] == "ERROR"
-    assert "exhaustive solver data" in body["error"]
+    assert body["error"] == "SOLVER_DATA_MISSING"
     assert stats["session_stats"]["game_mode"] == "GAME_MODE_PLAY"
 
 
 def test_submit_guess_in_solve_mode_is_refused_explicitly(client: TestClient) -> None:
-    """The mode refusal comes back as its own message, not as INTERNAL_ERROR."""
+    """The mode refusal comes back as its own code, not as INTERNAL_ERROR."""
     build_solver_data(client)
     session_uuid = new_session(client, statics.GameMode.GAME_MODE_SOLVE)
 
     body = post_session(client, SUBMIT_URL, session_uuid, word=GUESS)
 
     assert body["status"] == "ERROR"
-    assert "GAME_MODE_SOLVE" in body["error"]
+    assert body["error"] == "SUBMIT_IN_SOLVE_MODE"
 
 
 @pytest.mark.parametrize(

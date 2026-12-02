@@ -19,10 +19,34 @@ const REQUEST_TIMEOUT_MS = 20000;
 
 const OK_STATUSES = new Set([StatusFunction.SUCCESS, StatusFunction.DONE, StatusFunction.ONGOING]);
 
+// One readable sentence per backend error code (statics.ErrorCode in
+// autoWordle/modules/statics.py - a test checks every code has one here).
+const ERROR_MESSAGES = {
+  SESSION_NOT_FOUND: 'This game no longer exists (it expired or was deleted)',
+  SESSION_CONFLICT: 'The game changed meanwhile (another tab?) - try again',
+  WORD_LENGTH_OUT_OF_RANGE: 'This word length is not allowed on this server',
+  INVALID_LENGTH: "The guess or pattern doesn't have the game's word length",
+  INVALID_WORD: 'Not in the word list',
+  NO_TRIES_REMAINING: 'No tries left',
+  UNAVAILABLE_LANGUAGE_LENGTH: "This language and word length aren't available",
+  SOLVER_DATA_MISSING: 'This mode needs solver data: build it first',
+  SUBMIT_IN_SOLVE_MODE: 'Solve mode takes each guess with its pattern',
+  UNKNOWN_LANGUAGE: 'Unknown language',
+  BUILD_FAILED: 'Building the solver data failed - see the server logs',
+  BUILD_STALLED: 'Building the solver data stalled (the server stopped responding) - try again',
+  INTERNAL_ERROR: 'Something went wrong on the server',
+};
+
+// The sentence for an error code; anything else (an older server's text) as is.
+export function errorMessage(code) {
+  return ERROR_MESSAGES[code] ?? code;
+}
+
 export class ApiError extends Error {
-  constructor(message, status) {
-    super(message);
+  constructor(code, status) {
+    super(errorMessage(code));
     this.name = 'ApiError';
+    this.code = code;
     this.status = status;
   }
 }

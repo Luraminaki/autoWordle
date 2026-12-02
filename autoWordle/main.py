@@ -57,7 +57,7 @@ async def _internal_error(request: "Request", exc: Exception) -> JSONResponse:
     """
     logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
     body = api_schemas.StatusResponse(
-        status=statics.StatusFunction.ERROR, error=api_schemas.ErrorCode.INTERNAL_ERROR
+        status=statics.StatusFunction.ERROR, error=statics.ErrorCode.INTERNAL_ERROR
     )
     return JSONResponse(status_code=500, content=body.model_dump(mode="json"))
 

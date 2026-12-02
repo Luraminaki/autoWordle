@@ -6,7 +6,7 @@ slow solver call never blocks the event loop; everything they share (the
 `app_state.AppState` each one receives through `Depends`) is thread-safe. The
 precompute routes live in `precompute_views`, on top of this module's helpers.
 Expected failures come back as a 200 response
-with `status == ERROR` and an `api_schemas.ErrorCode`; anything unexpected is
+with `status == ERROR` and a `statics.ErrorCode`; anything unexpected is
 left to the application's single top-level exception handler (see `main`).
 
 @author: Luraminaki
@@ -92,12 +92,14 @@ def rate_limit_precompute(request: Request, state: StateDep) -> None:
 route = APIRouter(prefix="/api/app", tags=["API"], dependencies=[Depends(rate_limit_default)])
 
 
-def error_response[R: api_schemas.StatusResponse](response_type: type[R], error: str) -> R:
+def error_response[R: api_schemas.StatusResponse](
+    response_type: type[R], error: statics.ErrorCode
+) -> R:
     """Build a failed response of `response_type`.
 
     Args:
         response_type (type[R]): The route's response model.
-        error (str): An `api_schemas.ErrorCode`, or a safe-to-show message.
+        error (statics.ErrorCode): Why the request was refused.
 
     Returns:
         R: The response, with `status == ERROR`.
@@ -203,7 +205,7 @@ def create_game_session(
     response_type = api_schemas.CreateGameSessionResponse
     config = state.app_sources.config
     if not word_length_allowed(config, request.word_length):
-        return error_response(response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
+        return error_response(response_type, statics.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
 
     # Purge expired sessions first, so an eviction only ever hits a live
     # session when the store is genuinely full of them.
@@ -215,12 +217,14 @@ def create_game_session(
     lang_launcher = sources.refresh_lang_launcher_if_stale(
         state.app_sources, lang, request.word_length
     )
-    try:
-        session = models.create_game_session(
-            lang, request.word_length, lang_launcher, request.game_mode, request.max_tries
-        )
-    except models.GameSessionNotAllowedError as err:
-        return error_response(response_type, str(err))
+    if lang_launcher is None:
+        return error_response(response_type, statics.ErrorCode.UNAVAILABLE_LANGUAGE_LENGTH)
+    if (refusal := models.mode_refusal(lang_launcher, request.game_mode)) is not None:
+        return error_response(response_type, refusal)
+
+    session = models.create_game_session(
+        lang, request.word_length, lang_launcher, request.game_mode, request.max_tries
+    )
 
     _ = state.sessions.insert(session, config.max_sessions)
     return response_type(
@@ -243,17 +247,18 @@ def reset_game_session(
     """
     response_type = api_schemas.ResetGameSessionResponse
     if (session := _load_session(state.sessions, request.session_uuid)) is None:
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+        return error_response(response_type, statics.ErrorCode.SESSION_NOT_FOUND)
     if not word_length_allowed(state.app_sources.config, session.meta.word_length):
-        return error_response(response_type, api_schemas.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
+        return error_response(response_type, statics.ErrorCode.WORD_LENGTH_OUT_OF_RANGE)
 
-    try:
-        models.reset_game_session(session, request.game_mode, request.max_tries)
-    except models.GameSessionNotAllowedError as err:
-        return error_response(response_type, str(err))
+    refusal = models.mode_refusal(session.game.language_launcher, request.game_mode)
+    if refusal is not None:
+        return error_response(response_type, refusal)
+
+    models.reset_game_session(session, request.game_mode, request.max_tries)
 
     if not state.sessions.save(session):
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
+        return error_response(response_type, statics.ErrorCode.SESSION_CONFLICT)
     return response_type(status=statics.StatusFunction.SUCCESS, session_stats=session.meta)
 
 
@@ -289,7 +294,7 @@ def get_game_session_stats(
     """
     response_type = api_schemas.GameSessionStatsResponse
     if (session := _load_session(state.sessions, request.session_uuid)) is None:
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+        return error_response(response_type, statics.ErrorCode.SESSION_NOT_FOUND)
     return response_type(
         status=statics.StatusFunction.SUCCESS,
         session_stats=models.get_game_session_stats(session),
@@ -311,7 +316,7 @@ def get_word_to_guess(
     """
     response_type = api_schemas.WordToGuessResponse
     if (session := _load_session(state.sessions, request.session_uuid)) is None:
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+        return error_response(response_type, statics.ErrorCode.SESSION_NOT_FOUND)
     return response_type(
         status=statics.StatusFunction.SUCCESS, word=models.get_word_to_guess(session)
     )
@@ -333,15 +338,15 @@ def get_guess_stats(
     """
     response_type = api_schemas.GuessStatsResponse
     if (session := _load_session(state.sessions, request.session_uuid)) is None:
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+        return error_response(response_type, statics.ErrorCode.SESSION_NOT_FOUND)
     word_length = session.meta.word_length
     if len(request.word) != word_length or len(request.pattern) != word_length:
-        return error_response(response_type, api_schemas.ErrorCode.INVALID_LENGTH)
+        return error_response(response_type, statics.ErrorCode.INVALID_LENGTH)
 
     stats = models.get_guess_stats(session, request.word, request.pattern)
     # No statistics means nothing was changed: there is nothing to save.
     if stats is not None and not state.sessions.save(session):
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
+        return error_response(response_type, statics.ErrorCode.SESSION_CONFLICT)
     return response_type(status=statics.StatusFunction.SUCCESS, guess_stats=stats)
 
 
@@ -360,7 +365,7 @@ def get_initial_hints(
     """
     response_type = api_schemas.GuessStatsResponse
     if (session := _load_session(state.sessions, request.session_uuid)) is None:
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+        return error_response(response_type, statics.ErrorCode.SESSION_NOT_FOUND)
     return response_type(
         status=statics.StatusFunction.SUCCESS, guess_stats=models.get_initial_hints(session)
     )
@@ -381,17 +386,14 @@ def submit_guess(
     """
     response_type = api_schemas.SubmitGuessResponse
     if (session := _load_session(state.sessions, request.session_uuid)) is None:
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_NOT_FOUND)
+        return error_response(response_type, statics.ErrorCode.SESSION_NOT_FOUND)
 
-    try:
-        pattern = models.submit_guess(session, request.word)
-    except models.NoTriesRemainingError:
-        return error_response(response_type, api_schemas.ErrorCode.NO_TRIES_REMAINING)
-    except models.GameSessionNotAllowedError as err:
-        return error_response(response_type, str(err))
+    if (refusal := models.guess_refusal(session)) is not None:
+        return error_response(response_type, refusal)
 
-    if pattern is None:
-        return error_response(response_type, f"{api_schemas.ErrorCode.INVALID_WORD} {request.word}")
+    # The client knows the word it sent: the code alone is enough, nothing is echoed back.
+    if (pattern := models.submit_guess(session, request.word)) is None:
+        return error_response(response_type, statics.ErrorCode.INVALID_WORD)
     if not state.sessions.save(session):
-        return error_response(response_type, api_schemas.ErrorCode.SESSION_CONFLICT)
+        return error_response(response_type, statics.ErrorCode.SESSION_CONFLICT)
     return response_type(status=statics.StatusFunction.SUCCESS, pattern=pattern)

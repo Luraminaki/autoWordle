@@ -1,7 +1,7 @@
 // Triggers a POST /precompute build and drives a progress bar off its SSE
 // GET /precompute_progress stream. Used by the setup screen.
 
-import { requestPrecompute, precomputeProgressUrl } from './api.js';
+import { requestPrecompute, precomputeProgressUrl, errorMessage } from './api.js';
 import { PrecomputeStatus } from './statics.js';
 
 // Not PrecomputeStatus members on the Python side either (webapp/api_views.py's
@@ -63,13 +63,13 @@ export async function runPrecompute(lang, wordLength, { barEl, fillEl, statusEl,
 
     if (payload.status === SSE_STREAM_ERROR) {
       source.close();
-      onError(payload.error || 'Precompute progress stream failed');
+      onError(payload.error ? errorMessage(payload.error) : 'Precompute progress stream failed');
       return;
     }
 
     if (payload.status === PrecomputeStatus.FAILED) {
       source.close();
-      onError(payload.error || 'Precompute job failed');
+      onError(payload.error ? errorMessage(payload.error) : 'Precompute job failed');
       return;
     }
 

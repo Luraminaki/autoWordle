@@ -199,14 +199,16 @@ served at `/docs`.
 Every JSON response carries `status` (`SUCCESS` or `ERROR`) and `error`:
 
 - **Expected failures** are HTTP 200 with `status: "ERROR"` and an error
-  code: `SESSION_NOT_FOUND` (unknown, expired, deleted or evicted session),
-  `SESSION_CONFLICT` (another request changed the session meanwhile - retry),
-  `WORD_LENGTH_OUT_OF_RANGE` (outside `min_word_length`..`max_word_length`),
-  `INVALID_LENGTH` (guess or pattern not of the session's word length),
-  `INVALID_WORD <word>` (not in the word list), `NO_TRIES_REMAINING`. A few
-  refusals carry a readable message instead (a mode that needs solver data
-  not built yet, `submit_guess` in Solve mode, an unknown language for
-  `/precompute`).
+  code (`statics.ErrorCode`): `SESSION_NOT_FOUND` (unknown, expired, deleted
+  or evicted session), `SESSION_CONFLICT` (another request changed the
+  session meanwhile - retry), `WORD_LENGTH_OUT_OF_RANGE` (outside
+  `min_word_length`..`max_word_length`), `INVALID_LENGTH` (guess or pattern
+  not of the session's word length), `INVALID_WORD` (not in the word list),
+  `NO_TRIES_REMAINING`, `UNAVAILABLE_LANGUAGE_LENGTH` (no word list loaded
+  for that language/word length), `SOLVER_DATA_MISSING` (Solve/Assisted
+  before the solver data is built), `SUBMIT_IN_SOLVE_MODE` (`/submit_guess`
+  on a Solve session) and `UNKNOWN_LANGUAGE` (`/precompute`). The frontend
+  shows a sentence for each.
 - **Invalid requests** (missing field, `max_tries` over 50, a pattern that
   isn't made of ⬛/🟨/🟩, ...) are HTTP 422 with FastAPI's
   `{"detail": [...]}` body.
@@ -217,7 +219,8 @@ Every JSON response carries `status` (`SUCCESS` or `ERROR`) and `error`:
   the server log.
 - **`/precompute_progress`** sends `data: {...}` events with `status`
   (`queued`/`running`/`done`/`failed`), `fraction_done`, `eta_seconds`,
-  `position` and `error` (plus `current_job` while queued), and ends on
+  `position` and `error` (`BUILD_FAILED`, or `BUILD_STALLED` when its worker
+  stopped responding; plus `current_job` while queued), and ends on
   `done` or `failed`. It sends a single `{"status": "not_found"}` for a job
   that was never requested, and `{"status": "error", "error": ...}` for an
   out-of-range length or an unexpected failure.

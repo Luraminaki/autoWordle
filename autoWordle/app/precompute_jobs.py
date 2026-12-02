@@ -23,28 +23,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class PrecomputeNotAllowedError(ValueError):
-    """Raised when a precompute build is requested for an unknown language."""
-
-
-# Client-facing message for a precompute build failure - the real exception
-# (which can include internal file paths, e.g. a PermissionError's repr) is
-# logged server-side via `logger.exception` instead, same policy as the
-# `INTERNAL_ERROR` code the API returns for unexpected route failures.
-PRECOMPUTE_FAILURE_MESSAGE = "Build failed - see server logs for details"
-
-
 def request_precompute(
     app_sources: schemas.AppSources,
     job_store: "precompute_store.PrecomputeJobStore",
     lang: str,
     word_length: int,
 ) -> precompute_records.PrecomputeRequestResult:
-    """Request an exhaustive-data build for `lang`/`word_length`.
+    """Request an exhaustive-data build for `lang`/`word_length`, `lang` being a known language.
 
-    Only validates that `lang` is known - the actual build (in
-    `run_precompute_job`) re-reads `app_sources` itself once it actually
-    runs, since a queued request might sit for a while before that happens.
+    The actual build (in `run_precompute_job`) re-reads `app_sources` itself
+    once it actually runs, since a queued request might sit for a while
+    before that happens.
 
     Short-circuits before ever touching `job_store` if `lang`/`word_length`
     already has real exhaustive data loaded. Without this, a request for an
@@ -65,13 +54,7 @@ def request_precompute(
     Returns:
         precompute_records.PrecomputeRequestResult: Current status/queue
         position, and whether the caller should run the build itself.
-
-    Raises:
-        PrecomputeNotAllowedError: If `lang` isn't a known language.
     """
-    if lang not in app_sources.langs:
-        raise PrecomputeNotAllowedError(f"Unknown language {lang!r}")
-
     # Checks (and refreshes, if another worker finished this build since
     # app_sources was last touched) the live state instead of reading
     # app_sources.langs[...] directly - see refresh_lang_launcher_if_stale.
@@ -140,6 +123,7 @@ def run_precompute_job(
         # marked failed and the queue handed on, or it stays 'running' forever.
         except Exception:  # pylint: disable=broad-exception-caught  # see the comment above
             logger.exception("Precompute job failed for %s/%d", current.lang, current.word_length)
-            current = job_store.mark_failed(current, PRECOMPUTE_FAILURE_MESSAGE)
+            # The client only gets the code: the exception can hold internal paths.
+            current = job_store.mark_failed(current, statics.ErrorCode.BUILD_FAILED)
             continue
         current = job_store.mark_done(current)

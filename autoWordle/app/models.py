@@ -26,14 +26,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class GameSessionNotAllowedError(ValueError):
-    """Raised when a game session cannot be created for the requested language/mode."""
-
-
-class NoTriesRemainingError(ValueError):
-    """Raised when `submit_guess` is called on a session with no tries left."""
-
-
 # Characters of a session UUID kept in logs: the UUID is the session's only
 # credential, so a log reader must not be able to replay it.
 _LOGGED_UUID_CHARS = 8
@@ -73,43 +65,50 @@ def redact_uuid(session_uuid: str) -> str:
     return f"{session_uuid[:_LOGGED_UUID_CHARS]}..."
 
 
-def check_mode_allowed(
-    lang_launcher: "helpers.LangLauncher | None", game_mode: statics.GameMode
-) -> "helpers.LangLauncher":
-    """Check that `game_mode` can be played with `lang_launcher` - shared by creation and reset.
+def mode_refusal(
+    lang_launcher: "helpers.LangLauncher", game_mode: statics.GameMode
+) -> statics.ErrorCode | None:
+    """Tell why `game_mode` can't be played with `lang_launcher` - shared by creation and reset.
 
     Args:
-        lang_launcher (helpers.LangLauncher | None): Loaded word list (and solver data) for a
-            language/word length, or `None` if that combination isn't available.
+        lang_launcher (helpers.LangLauncher): Loaded word list (and solver data) for a
+            language/word length.
         game_mode (statics.GameMode): Requested game mode.
 
     Returns:
-        helpers.LangLauncher: `lang_launcher`, known to be usable for `game_mode`.
-
-    Raises:
-        GameSessionNotAllowedError: If `lang_launcher` is unavailable, or if
-            `game_mode` requires exhaustive solver data `lang_launcher` doesn't have.
+        statics.ErrorCode | None: `SOLVER_DATA_MISSING` if `game_mode` needs the
+        exhaustive solver data `lang_launcher` doesn't have, else `None`.
     """
-    if lang_launcher is None:
-        raise GameSessionNotAllowedError(
-            "No solver data available for the requested language/word length"
-        )
-
     # Not every LangLauncher has exhaustive data - it's only loaded for
     # language/length combinations already precomputed on disk (see
     # `helpers.init_lang_app_data`), so this must be checked per-launcher.
     if not lang_launcher.words_information and game_mode != statics.GameMode.GAME_MODE_PLAY:
-        raise GameSessionNotAllowedError(
-            f"{game_mode.value} requires exhaustive solver data for this language/length"
-        )
+        return statics.ErrorCode.SOLVER_DATA_MISSING
+    return None
 
-    return lang_launcher
+
+def guess_refusal(session: GameSession) -> statics.ErrorCode | None:
+    """Tell why `submit_guess` can't take a guess for `session` now.
+
+    Args:
+        session (GameSession): Session to check.
+
+    Returns:
+        statics.ErrorCode | None: `SUBMIT_IN_SOLVE_MODE` in `GAME_MODE_SOLVE`
+        (see `submit_guess`), `NO_TRIES_REMAINING` once every try is used,
+        else `None`.
+    """
+    if session.meta.game_mode == statics.GameMode.GAME_MODE_SOLVE:
+        return statics.ErrorCode.SUBMIT_IN_SOLVE_MODE
+    if session.meta.current_tries >= session.meta.max_tries:
+        return statics.ErrorCode.NO_TRIES_REMAINING
+    return None
 
 
 def create_game_session(
     lang: str,
     word_length: int,
-    lang_launcher: "helpers.LangLauncher | None",
+    lang_launcher: "helpers.LangLauncher",
     game_mode: statics.GameMode,
     max_tries: int = 6,
 ) -> GameSession:
@@ -121,19 +120,14 @@ def create_game_session(
             `app.session_store`), since the live `lang_launcher` itself isn't
             persisted.
         word_length (int): Word length the session is played at.
-        lang_launcher (helpers.LangLauncher | None): Loaded solver data for
-            `lang`/`word_length`, or `None` if that combination isn't available.
+        lang_launcher (helpers.LangLauncher): Loaded solver data for
+            `lang`/`word_length`, able to play `game_mode` (see `mode_refusal`).
         game_mode (statics.GameMode): Requested game mode.
         max_tries (int): Maximum number of guesses allowed.
 
     Returns:
         GameSession: The newly created session.
-
-    Raises:
-        GameSessionNotAllowedError: See `check_mode_allowed`.
     """
-    lang_launcher = check_mode_allowed(lang_launcher, game_mode)
-
     session_uuid = str(uuid.uuid4())
     now = int(time.time())
 
@@ -159,13 +153,10 @@ def reset_game_session(
 
     Args:
         session (GameSession): Session to reset.
-        game_mode (statics.GameMode): New game mode.
+        game_mode (statics.GameMode): New game mode, playable with the session's
+            launcher (see `mode_refusal`).
         max_tries (int): New maximum number of guesses allowed.
-
-    Raises:
-        GameSessionNotAllowedError: See `check_mode_allowed` - the session is left untouched.
     """
-    _ = check_mode_allowed(session.game.language_launcher, game_mode)
     session.game.reset()
     session.meta.game_mode = game_mode
     session.meta.max_tries = max_tries
@@ -332,40 +323,20 @@ def get_guess_stats(session: GameSession, word: str, pattern: str) -> schemas.Gu
 def submit_guess(session: GameSession, word: str) -> str | None:
     """Submit a guess against a session's hidden word.
 
+    The caller checks `guess_refusal` first: the session must have tries left
+    and not be in `GAME_MODE_SOLVE`. That mode is for solving an *external*
+    puzzle, where the pattern comes from outside (passed directly to
+    `get_guess_stats`) rather than from comparison against
+    `session.game.word` - a random internal word irrelevant to the external
+    puzzle; recording the guess here as well would double it.
+
     Args:
         session (GameSession): Session to update.
         word (str): Guessed word.
 
     Returns:
         str | None: The resulting emoji pattern, or `None` if the guess is invalid.
-
-    Raises:
-        NoTriesRemainingError: If the session already has no tries left. A
-            distinct exception rather than folding into the `None` case below
-            - the two used to be indistinguishable to callers, so
-            `webapp.api_views.submit_guess` always reported both as
-            `INVALID_WORD`, telling a player who was simply out of tries that
-            their (possibly perfectly valid) word was invalid.
-        GameSessionNotAllowedError: If the session is in `GAME_MODE_SOLVE`.
-            That mode is for solving an *external* puzzle, where the pattern
-            comes from outside (passed directly to `get_guess_stats`) rather
-            than from comparison against `session.game.word` - a random
-            internal word irrelevant to the external puzzle. Without this
-            guard, calling both endpoints for the same guess in
-            `GAME_MODE_SOLVE` would both compute a meaningless pattern here
-            *and* double-record the guess (this function always appends to
-            `guesses`/`patterns`; `get_guess_stats` also does, but only for
-            `GAME_MODE_SOLVE` specifically, since it's the only endpoint
-            meant to record guesses in that mode).
     """
-    if session.meta.game_mode == statics.GameMode.GAME_MODE_SOLVE:
-        raise GameSessionNotAllowedError(
-            "submit_guess is not valid in GAME_MODE_SOLVE - use get_guess_stats instead"
-        )
-
-    if session.meta.current_tries >= session.meta.max_tries:
-        raise NoTriesRemainingError("No tries remaining for this session")
-
     t_pattern = session.game.submit_guess(
         tuple(ord(letter) - session.game.shift for letter in word)
     )

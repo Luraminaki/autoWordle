@@ -63,6 +63,40 @@ class PrecomputeStatus(enum.StrEnum):
     FAILED = "failed"
 
 
+class ErrorCode(enum.StrEnum):
+    """Machine-readable `error` values of a failed (`status == ERROR`) response or build.
+
+    The frontend turns each one into a readable sentence (`frontend/js/api.js`):
+    a new member needs its message there too.
+    """
+
+    # The session doesn't exist (never did, expired, deleted or evicted).
+    SESSION_NOT_FOUND = "SESSION_NOT_FOUND"
+    # Another request changed the session between this one's load and save.
+    SESSION_CONFLICT = "SESSION_CONFLICT"
+    # The word length is outside the configured `min_word_length`..`max_word_length`.
+    WORD_LENGTH_OUT_OF_RANGE = "WORD_LENGTH_OUT_OF_RANGE"
+    # A guess or pattern doesn't have the session's word length.
+    INVALID_LENGTH = "INVALID_LENGTH"
+    # The guess isn't in the session's word list.
+    INVALID_WORD = "INVALID_WORD"
+    NO_TRIES_REMAINING = "NO_TRIES_REMAINING"
+    # No word list is loaded for this language/word length.
+    UNAVAILABLE_LANGUAGE_LENGTH = "UNAVAILABLE_LANGUAGE_LENGTH"
+    # Solve/Assisted need the solver data of this language/word length, not built yet.
+    SOLVER_DATA_MISSING = "SOLVER_DATA_MISSING"
+    # Solve mode solves an outside puzzle: guesses go with their pattern to `get_guess_stats`.
+    SUBMIT_IN_SOLVE_MODE = "SUBMIT_IN_SOLVE_MODE"
+    # `/precompute` for a language with no word list.
+    UNKNOWN_LANGUAGE = "UNKNOWN_LANGUAGE"
+    # A solver data build failed (the details are only in the server log).
+    BUILD_FAILED = "BUILD_FAILED"
+    # A solver data build stopped reporting progress (its worker died) and was abandoned.
+    BUILD_STALLED = "BUILD_STALLED"
+    # Anything unexpected - the details are only in the server log.
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
 _PATTERN_TO_EMOJI = {
     StatusLetter.MISS: "⬛",
     StatusLetter.MISPLACED: "🟨",

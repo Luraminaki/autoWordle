@@ -77,7 +77,11 @@
       the memory (+69 MB with 2 CPUs, same total time).
   - **API**: CORS removed (the frontend is same-origin). New error codes
     `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
-    session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Unexpected
+    session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Refusals that
+    sent free text now send a code too (`UNAVAILABLE_LANGUAGE_LENGTH`,
+    `SOLVER_DATA_MISSING`, `SUBMIT_IN_SOLVE_MODE`, `UNKNOWN_LANGUAGE`, and
+    `BUILD_FAILED`/`BUILD_STALLED` for a build), `INVALID_WORD` no longer
+    echoes the word, and the frontend shows a sentence for every code. Unexpected
     errors are HTTP 500 with `{"status": "ERROR", "error": "INTERNAL_ERROR"}`,
     invalid requests (including malformed patterns and `max_tries` over 50)
     HTTP 422. `/get_word_to_guess` answers in every mode (a deliberate
