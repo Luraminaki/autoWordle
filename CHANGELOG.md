@@ -84,7 +84,11 @@
     (one worker; data lost on restart). Dev tools now include
     `basedpyright`, `pylint`, `radon`, `vulture` and `httpx2` (replacing
     `httpx`); warnings fail the test suite, and convention tests check
-    docstrings, dead code, duplication and complexity.
+    docstrings, dead code, duplication and complexity. The license is
+    declared as an SPDX expression (`GPL-3.0-only`; building needs
+    setuptools 77.0.3+, which pip fetches itself), which silences
+    setuptools' deprecation warning, and `build/` (left by `pip install .`)
+    is git-ignored.
 - 0.3.1: Backend hardening and frontend polish.
   Every API route is now rate-limited per client IP (`DEFAULT_RATE_LIMIT_PER_MINUTE`,
   default 60/min), with a stricter dedicated limit on `POST /precompute`

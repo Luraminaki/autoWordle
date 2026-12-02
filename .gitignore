@@ -13,6 +13,7 @@ node_modules
 *.prof
 *.log
 *.egg-info/
+build/
 .pytest_cache/
 __pycache__/
 .ruff_cache/
