@@ -157,9 +157,12 @@ class LangSourceClient(BaseModel):
 
 
 class AppSourcesClientView(BaseModel):
-    """Client-safe (JSON-serializable) view of `AppSources`, returned by `/get_app_sources`."""
+    """Client-safe (JSON-serializable) view of `AppSources`, returned by `/get_app_sources`.
 
-    config: AppConfig
+    No `config`: the frontend doesn't read it, and it holds server settings
+    (data folder, rate limits, the trusted proxy header) a client has no use for.
+    """
+
     langs: dict[str, LangSourceClient]
     game_modes: dict[str, str]
 

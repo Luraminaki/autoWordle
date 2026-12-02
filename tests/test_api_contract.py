@@ -60,7 +60,7 @@ GUESS_STATS_FIELDS = {
     "elimination_suggestions",
 }
 #: `app_sources` fields read by `setup.js`.
-APP_SOURCES_FIELDS = {"config", "langs", "game_modes"}
+APP_SOURCES_FIELDS = {"langs", "game_modes"}
 #: A language's fields read by `setup.js`.
 LANG_FIELDS = {"pre_computed"}
 #: A word length's fields read by `setup.js`.
@@ -104,6 +104,13 @@ def test_app_sources_answer_the_fields_the_setup_screen_reads(client: "TestClien
     assert _missing(APP_SOURCES_FIELDS, sources) == set()
     assert _missing(LANG_FIELDS, sources["langs"][LANG]) == set()
     assert _missing(PRE_COMPUTED_FIELDS, sources["langs"][LANG]["pre_computed"]["5"]) == set()
+
+
+def test_app_sources_keep_the_server_config_to_themselves(client: "TestClient") -> None:
+    """Only what `setup.js` reads is sent: no config (data folder, limits, proxy header)."""
+    sources = client.get(APP_SOURCES_URL).json()["app_sources"]
+
+    assert set(sources) == APP_SOURCES_FIELDS
 
 
 def test_session_routes_answer_the_fields_the_game_reads(client: "TestClient") -> None:

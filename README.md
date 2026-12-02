@@ -186,7 +186,7 @@ served at `/docs`.
 |---|---|---|---|
 | `/version` | GET | - | Report the running app version |
 | `/get_active_games` | GET | - | Garbage-collect expired sessions, report the active count |
-| `/get_app_sources` | GET | - | Report the config, languages, word lengths and which have solver data |
+| `/get_app_sources` | GET | - | Report the languages, their word lengths and which have solver data, and the game modes |
 | `/create_game_session` | POST | any | Start a session: `lang`, `word_length`, optional `max_tries` (default `6`, at most `50`) and `game_mode` (default `GAME_MODE_PLAY`) |
 | `/reset_game_session` | POST | any | Restart a session (`session_uuid`, optional `game_mode`/`max_tries`, same defaults); same mode check as creation |
 | `/delete_game_session` | POST | any | Delete a session (succeeds even if it doesn't exist) |

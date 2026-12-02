@@ -85,7 +85,7 @@ def init_app_sources(
             lang: schemas.LangSourceClient.model_validate(source)
             for lang, source in langs_raw.items()
         }
-        return schemas.AppSourcesClientView(config=conf, langs=client_langs, game_modes=game_modes)
+        return schemas.AppSourcesClientView(langs=client_langs, game_modes=game_modes)
 
     langs = {lang: schemas.LangSource.model_validate(source) for lang, source in langs_raw.items()}
     return schemas.AppSources(config=conf, langs=langs, game_modes=game_modes)
@@ -235,6 +235,4 @@ def build_client_view(app_sources: schemas.AppSources) -> schemas.AppSourcesClie
             path=lang_source.path.name, pre_computed=client_pre_computed
         )
 
-    return schemas.AppSourcesClientView(
-        config=app_sources.config, langs=client_langs, game_modes=app_sources.game_modes
-    )
+    return schemas.AppSourcesClientView(langs=client_langs, game_modes=app_sources.game_modes)
