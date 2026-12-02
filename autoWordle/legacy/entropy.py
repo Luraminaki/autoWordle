@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 # at 2315 words on the bundled wordle.txt, but ~1.4-4x *slower* at 500-1500) -
 # i.e. essentially only the one-time full-list precompute and a game's very
 # first guess, not the narrowed pools every later guess in a game works with.
-_SERIAL_THRESHOLD = 2000
+SERIAL_THRESHOLD = 2000
 
 
 def compute_word_entropy(
@@ -133,7 +133,7 @@ def rank_words_by_entropy(
             precomputation, which builds it directly without ever
             materializing a full `PatternCompendium`) should call this
             directly instead of `legacy_compendium.compute_words_information`.
-        threads (int): Worker process count for pools at/above `_SERIAL_THRESHOLD`
+        threads (int): Worker process count for pools at/above `SERIAL_THRESHOLD`
             (ignored below it, see that constant). `<= 0` or greater than
             the CPU count uses all CPUs.
         nbr_words (int | None): Size of the *target* pool the entropy probabilities are
@@ -152,7 +152,7 @@ def rank_words_by_entropy(
     if nbr_words is None:
         nbr_words = len(pool_words)
 
-    if len(pool_words) < _SERIAL_THRESHOLD:
+    if len(pool_words) < SERIAL_THRESHOLD:
         return _rank_words_by_entropy_serial(pool_words, word_counter_by_pattern, nbr_words)
 
     if not 0 < threads <= cpu_count():

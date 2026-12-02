@@ -99,6 +99,11 @@ known-first-party = ["autoWordle"]
 [tool.pylint.format]
 max-line-length = 100
 
+[tool.pylint.basic]
+# pylint's defaults, plus the package itself: `autoWordle` is a deliberate mixed-case name
+# (see ruff's N999 ignore above).
+good-names = ["i", "j", "k", "ex", "Run", "_", "autoWordle"]
+
 [tool.pylint.similarities]
 min-similarity-lines = 8
 

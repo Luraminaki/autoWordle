@@ -3,14 +3,17 @@
 import json
 import pathlib
 import shutil
+import threading
 from typing import TYPE_CHECKING
 
 from autoWordle.app import paths, precompute_jobs, precompute_store
-from autoWordle.modules import word_codec
+from autoWordle.modules import helpers, statics, word_codec
+from autoWordle.webapp import app_state
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from autoWordle.app import schemas
-    from autoWordle.modules import helpers
     from autoWordle.modules.computing import Tord
 
 #: The small synthetic 5-letter word list every app-level test plays on.
@@ -23,6 +26,24 @@ WORD_LENGTH = 5
 MINI_WORD_COUNT = 20
 #: A word length the mini list has no word of, still inside the allowed range.
 OTHER_WORD_LENGTH = 6
+#: A mini word used as a guess across the tests.
+GUESS = "crane"
+#: What `GUESS` gets against "table": only "table" in the mini list produces it.
+GUESS_VS_TABLE = "⬛⬛🟨⬛🟩"
+#: Feedback of a 5-letter guess that is the answer.
+ALL_GREEN = "🟩🟩🟩🟩🟩"
+#: A language no test word list provides.
+UNKNOWN_LANG = "klingon"
+#: Guesses a session allows when none is asked for (the API's default).
+MAX_TRIES = 6
+#: Feedback digit of a letter absent from the answer.
+MISS = statics.StatusLetter.MISS.value
+#: Feedback digit of a letter present elsewhere in the answer.
+MISPLACED = statics.StatusLetter.MISPLACED.value
+#: Feedback digit of a letter at its place in the answer.
+EXACT = statics.StatusLetter.EXACT.value
+#: Tolerance for entropies computed in a different summation order.
+ENTROPY_TOLERANCE = 1e-12
 #: Store capacity of the test config: small enough to fill quickly.
 MAX_SESSIONS = 5
 #: Session inactivity limit of the test config (the production value).
@@ -39,6 +60,8 @@ TEST_CONFIG: dict[str, object] = {
 }
 #: Distribution name the installed version is read from (`pyproject.toml`'s project name).
 DISTRIBUTION = "autowordle"
+#: Patterns are packed one decimal digit per letter (feedback digits are 1 to 3).
+PATTERN_UNITS = 10
 #: Seed `random` gets before every test: target words are drawn with it.
 RANDOM_SEED = 20_260_101
 #: Start of the fake clock: an arbitrary epoch time, far from 0 so no age goes negative.
@@ -55,12 +78,38 @@ def write_app_root(root: pathlib.Path, **config_overrides: object) -> pathlib.Pa
     Returns:
         pathlib.Path: `root`.
     """
-    data_dir = root / DATA_FOLDER
-    data_dir.mkdir(exist_ok=True)
-    _ = shutil.copy(MINI_WORDS_FILE, data_dir / MINI_WORDS_FILE.name)
+    _ = copy_mini_list(root / DATA_FOLDER)
     config = {**TEST_CONFIG, **config_overrides}
     _ = (root / paths.CONFIG_FILE).write_text(json.dumps(config), encoding="utf-8")
     return root
+
+
+def copy_mini_list(directory: pathlib.Path) -> pathlib.Path:
+    """Copy the mini list into `directory` (created if missing), so its sidecar files land there.
+
+    Args:
+        directory (pathlib.Path): Destination directory.
+
+    Returns:
+        pathlib.Path: The copy.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    return pathlib.Path(shutil.copy(MINI_WORDS_FILE, directory / MINI_WORDS_FILE.name))
+
+
+def build_mini_launcher(directory: pathlib.Path, *, ranked: bool = True) -> helpers.LangLauncher:
+    """Copy the mini list into `directory` and load it, with or without its ranking.
+
+    Args:
+        directory (pathlib.Path): Where the list and its sidecar files go.
+        ranked (bool): Whether to build the exhaustive ranking (SOLVE/ASSISTED data).
+
+    Returns:
+        helpers.LangLauncher: The launcher.
+    """
+    return helpers.LangLauncher(
+        copy_mini_list(directory), compute_best_opening=ranked, word_length=WORD_LENGTH
+    )
 
 
 def encode(word: str) -> "Tord":
@@ -87,7 +136,7 @@ def decode(word: "Tord") -> str:
     return "".join(chr(letter + word_codec.LETTER_SHIFT) for letter in word)
 
 
-def mini_launcher(app_sources: "schemas.AppSources") -> "helpers.LangLauncher":
+def mini_launcher(app_sources: "schemas.AppSources") -> helpers.LangLauncher:
     """Return the mini list's launcher, which the test app root always has.
 
     Args:
@@ -101,19 +150,33 @@ def mini_launcher(app_sources: "schemas.AppSources") -> "helpers.LangLauncher":
     return lang_launcher
 
 
-def build_solver_data(app_sources: "schemas.AppSources", job_db: pathlib.Path) -> None:
+def build_solver_data(app_sources: "schemas.AppSources", directory: pathlib.Path) -> None:
     """Build the mini list's ranking as `/precompute` would, enabling SOLVE and ASSISTED.
 
     Args:
         app_sources (schemas.AppSources): Sources to update in place.
-        job_db (pathlib.Path): Where the throwaway job store lives.
+        directory (pathlib.Path): Where the throwaway job store lives.
     """
-    jobs = precompute_store.PrecomputeJobStore(job_db)
+    jobs = precompute_store.PrecomputeJobStore(directory / app_state.PRECOMPUTE_JOBS_DB_FILE)
     try:
         assert precompute_jobs.request_precompute(app_sources, jobs, LANG, WORD_LENGTH).should_start
         precompute_jobs.run_precompute_job(app_sources, jobs, LANG, WORD_LENGTH)
     finally:
         jobs.close()
+
+
+def run_in_threads(target: "Callable[[], None]", count: int) -> None:
+    """Run `target` in `count` threads at once and wait for all of them.
+
+    Args:
+        target (Callable[[], None]): What each thread runs.
+        count (int): Number of threads.
+    """
+    threads = [threading.Thread(target=target) for _ in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
 
 
 class FakeClock:

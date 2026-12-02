@@ -9,7 +9,10 @@ no session/app-state concerns of their own - they're only ever called from
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-from autoWordle.modules.computing import Tord, WordsInformation
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from autoWordle.modules.computing import Tord, WordsInformation
 
 
 def convert_pool_words(
@@ -31,12 +34,13 @@ def convert_pool_words(
 
 
 def convert_best_guess(
-    best_guess: tuple[Tord, float] | None, shift: int
+    best_guess: tuple["Tord", float] | None, shift: int
 ) -> dict[str, float] | None:
     """Convert a single `(word, entropy)` pair into a display-ready entry.
 
     Args:
-        best_guess (tuple[Tord, float] | None): The highest-entropy next guess, or `None` if unavailable.
+        best_guess (tuple[Tord, float] | None): The highest-entropy next guess, or `None`
+            if unavailable.
         shift (int): Ordinal shift used to decode letters back to characters.
 
     Returns:
@@ -66,7 +70,8 @@ def convert_pool_letters_dupes(pool_letters_dupes: dict[int, int], shift: int) -
     """Convert a shifted-letter-ordinal duplicate-count mapping into characters.
 
     Args:
-        pool_letters_dupes (dict[int, int]): Mapping of shifted letter ordinal to max duplicate count.
+        pool_letters_dupes (dict[int, int]): Mapping of shifted letter ordinal to max
+            duplicate count.
         shift (int): Ordinal shift used to decode letters back to characters.
 
     Returns:
@@ -76,12 +81,13 @@ def convert_pool_letters_dupes(pool_letters_dupes: dict[int, int], shift: int) -
 
 
 def convert_elimination_suggestions(
-    suggestions: list[WordsInformation | None], shift: int
+    suggestions: list["WordsInformation | None"], shift: int
 ) -> dict[int, list[dict[str, float]]]:
     """Convert ranked elimination suggestions into display-ready entries.
 
     Args:
-        suggestions (list[WordsInformation | None]): Suggestions bucketed by number of unknown letters covered.
+        suggestions (list[WordsInformation | None]): Suggestions bucketed by number of
+            unknown letters covered.
         shift (int): Ordinal shift used to decode letters back to characters.
 
     Returns:

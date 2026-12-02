@@ -73,6 +73,9 @@ class RateLimiter:
         seen, for the life of the process. Runs at most once per
         `window_seconds`, amortizing the O(total keys) sweep cost instead of
         paying it on every single call. Caller must already hold `self.lock`.
+
+        Args:
+            now (float): The current monotonic time.
         """
         if (now - self._last_sweep) < self.window_seconds:
             return

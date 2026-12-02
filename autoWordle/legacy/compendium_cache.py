@@ -175,35 +175,11 @@ class CacheDB:
 
         return True
 
-    def get_entries(self, pattern: int) -> list[tuple[int, int]]:
-        """Fetch every `(guess, word)` pair recorded for a given pattern.
-
-        Args:
-            pattern (int): Pattern to look up, packed as an int.
-
-        Returns:
-            list[tuple[int, int]]: `(guess, word)` pairs for `pattern`, empty
-            if that pattern has no table (never occurred in the source pool).
-        """
-        try:
-            with self.lock:
-                return list(self.db.execute(f'SELECT guess, word FROM "{int(pattern)}"'))
-
-        except sqlite3.OperationalError:
-            # Expected/harmless: this pattern never occurred in the source
-            # pool, so it has no table - not worth an ERROR-level traceback.
-            logger.debug("No table for pattern %s (never occurred in the source pool)", pattern)
-            return []
-
-        except sqlite3.Error:
-            logger.exception("Failed to SELECT entries for pattern %s", pattern)
-            return []
-
     def get_words_for_guess(self, pattern: int, guess: int) -> list[int]:
         """Fetch every target word recorded for a given pattern *and* guess.
 
-        Filters server-side (`WHERE guess = ?`) instead of `get_entries`
-        fetching every row for `pattern` and filtering in Python - a single
+        Filters server-side (`WHERE guess = ?`) instead of fetching every row
+        for `pattern` and filtering in Python - a single
         pattern's table holds every guess's matches across the whole source
         pool (tens of thousands of rows for a real word list), of which only
         a handful ever match one specific guess. Profiled as the dominant

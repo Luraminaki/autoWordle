@@ -16,18 +16,23 @@ Nothing in the running app calls this - the compendium path uses
 
 import itertools
 from collections import Counter
+from typing import TYPE_CHECKING
 
 from autoWordle.legacy import entropy
 from autoWordle.modules.computing import (
-    PatternCompendium,
-    Tord,
-    WordCounterByPattern,
-    WordsInformation,
     compute_pattern,
 )
 
+if TYPE_CHECKING:
+    from autoWordle.modules.computing import (
+        PatternCompendium,
+        Tord,
+        WordCounterByPattern,
+        WordsInformation,
+    )
 
-def build_pattern_compendium(pool_words: set[Tord]) -> PatternCompendium:
+
+def build_pattern_compendium(pool_words: set["Tord"]) -> "PatternCompendium":
     """Bucket every ordered `(word, guess)` pair in `pool_words` by resulting pattern.
 
     `O(n**2)` in both time and memory: every ordered pair of distinct words is
@@ -57,7 +62,9 @@ def build_pattern_compendium(pool_words: set[Tord]) -> PatternCompendium:
     return pattern_compendium
 
 
-def compute_word_counter_by_pattern(pattern_compendium: PatternCompendium) -> WordCounterByPattern:
+def compute_word_counter_by_pattern(
+    pattern_compendium: "PatternCompendium",
+) -> "WordCounterByPattern":
     """Count, per pattern, how many times each guess produces it.
 
     Args:
@@ -76,8 +83,8 @@ def compute_word_counter_by_pattern(pattern_compendium: PatternCompendium) -> Wo
 
 
 def compute_words_information(
-    pool_words: set[Tord], pattern_compendium: PatternCompendium, threads: int = 0
-) -> WordsInformation:
+    pool_words: set["Tord"], pattern_compendium: "PatternCompendium", threads: int = 0
+) -> "WordsInformation":
     """Rank every word in a pool by its entropy against that pool, in parallel.
 
     Args:

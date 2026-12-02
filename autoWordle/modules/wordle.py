@@ -73,12 +73,28 @@ class Wordle:
         self.letter_extractor: computing.LetterExtractor = state.letter_extractor
 
     def _is_invalid_word(self, word: computing.Tord) -> bool:
+        """Tell whether `word` is not a word of the list (or not of its length).
+
+        Args:
+            word (computing.Tord): Encoded guess.
+
+        Returns:
+            bool: `True` if the guess must be refused.
+        """
         return (
             len(word) != self.language_launcher.word_length
             or word not in self.language_launcher.words
         )
 
     def _is_invalid_pattern(self, pattern: computing.Tord) -> bool:
+        """Tell whether `pattern` has the wrong length or a digit that is no feedback value.
+
+        Args:
+            pattern (computing.Tord): Feedback digits.
+
+        Returns:
+            bool: `True` if the pattern must be refused.
+        """
         allowed = [entry.value for entry in statics.StatusLetter]
         foreign_found = not all(status in allowed for status in set(pattern))
 

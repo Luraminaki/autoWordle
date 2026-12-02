@@ -1,181 +1,180 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.legacy.compendium_cache.CacheDB`.
 
-Replaces the old ad-hoc `scripts/testouille_cache.py` smoke test with real,
-isolated (tmp_path-based) coverage - including a regression test for the
-pragma bug where `journal_mode`/`synchronous`/`locking_mode` were "restored"
-to invalid values that SQLite silently ignored, permanently leaving the
-connection in unsafe/exclusive mode after any write.
+Includes the regression test for the pragma bug where `journal_mode`,
+`synchronous` and `locking_mode` were "restored" to invalid values SQLite
+silently ignored, leaving the connection in unsafe, exclusive mode for good.
 """
 
-# ===================================================================================================
-import pathlib
-import threading
+import sqlite3
+from typing import TYPE_CHECKING
+
+import pytest
 
 from autoWordle.legacy import compendium_cache
+from tests.support import run_in_threads
 
-# ===================================================================================================
+if TYPE_CHECKING:
+    import pathlib
+    from collections.abc import Iterator
+
+#: A packed pattern the test caches have a table for.
+PATTERN = 111
+#: Another packed pattern with a table.
+OTHER_PATTERN = 222
+#: A packed pattern without a table (never occurred in the source pool).
+NO_TABLE_PATTERN = 999
+#: A packed guess word.
+GUESS_A = 1
+#: Another packed guess word.
+GUESS_B = 2
+#: A packed guess recorded under no pattern.
+UNKNOWN_GUESS = 42
+#: `PRAGMA synchronous` value OFF (a bulk build: speed over durability).
+SYNCHRONOUS_OFF = 0
+#: `PRAGMA synchronous` value NORMAL (a connection serving reads).
+SYNCHRONOUS_NORMAL = 1
+#: Connections racing to open the same cache.
+THREAD_COUNT = 20
 
 
-def test_add_and_get_entries_round_trip(tmp_path: pathlib.Path) -> None:
-    cache = compendium_cache.CacheDB(
-        tmp_path / "cache.sqlite", patterns=[111, 222], build_mode=True
-    )
+@pytest.fixture(name="db_path")
+def db_path_fixture(tmp_path: "pathlib.Path") -> "pathlib.Path":
+    """Choose where the test cache lives.
 
-    assert cache.add_entries(111, guess=[1, 2, 3], word=[10, 20, 30])
-    assert cache.add_entries(222, guess=[4], word=[40])
+    Args:
+        tmp_path (pathlib.Path): Pytest's per-test temporary directory.
 
-    assert sorted(cache.get_entries(111)) == [(1, 10), (2, 20), (3, 30)]
-    assert cache.get_entries(222) == [(4, 40)]
+    Returns:
+        pathlib.Path: The cache file (not created yet).
+    """
+    return tmp_path / "cache.sqlite"
 
+
+@pytest.fixture(name="cache")
+def cache_fixture(db_path: "pathlib.Path") -> "Iterator[compendium_cache.CacheDB]":
+    """Open a build-mode cache with tables for `PATTERN` and `OTHER_PATTERN`.
+
+    Args:
+        db_path (pathlib.Path): Where it lives.
+
+    Yields:
+        compendium_cache.CacheDB: The cache, closed after the test.
+    """
+    cache = compendium_cache.CacheDB(db_path, patterns=[PATTERN, OTHER_PATTERN], build_mode=True)
+    yield cache
     cache.close()
 
 
-def test_get_entries_missing_pattern_returns_empty(tmp_path: pathlib.Path) -> None:
-    cache = compendium_cache.CacheDB(tmp_path / "cache.sqlite", patterns=[111], build_mode=True)
-    assert cache.get_entries(999) == []
+def _build_one_pair(db_path: "pathlib.Path") -> None:
+    """Build and close a cache holding `GUESS_A -> 10` under `PATTERN`.
+
+    Args:
+        db_path (pathlib.Path): Where the cache goes.
+    """
+    cache = compendium_cache.CacheDB(db_path, patterns=[PATTERN], build_mode=True)
+    assert cache.add_entries(PATTERN, guess=[GUESS_A], word=[10])
     cache.close()
 
 
-def test_get_words_for_guess_filters_by_guess(tmp_path: pathlib.Path) -> None:
-    cache = compendium_cache.CacheDB(tmp_path / "cache.sqlite", patterns=[111], build_mode=True)
-    # Two different guesses share pattern 111; only guess 1's targets should
-    # come back for guess=1, not guess 2's - the whole point of filtering
-    # server-side instead of fetching every row for the pattern.
-    assert cache.add_entries(111, guess=[1, 1, 2], word=[10, 20, 30])
+def test_get_words_for_guess_filters_by_guess(cache: compendium_cache.CacheDB) -> None:
+    """Two guesses share a pattern: each gets only its own targets back."""
+    assert cache.add_entries(PATTERN, guess=[GUESS_A, GUESS_A, GUESS_B], word=[10, 20, 30])
 
-    assert sorted(cache.get_words_for_guess(111, 1)) == [10, 20]
-    assert cache.get_words_for_guess(111, 2) == [30]
-    cache.close()
+    assert sorted(cache.get_words_for_guess(PATTERN, GUESS_A)) == [10, 20]
+    assert cache.get_words_for_guess(PATTERN, GUESS_B) == [30]
 
 
-def test_get_words_for_guess_missing_pattern_or_guess_returns_empty(tmp_path: pathlib.Path) -> None:
-    cache = compendium_cache.CacheDB(tmp_path / "cache.sqlite", patterns=[111], build_mode=True)
-    assert cache.add_entries(111, guess=[1], word=[10])
+def test_get_words_for_guess_missing_pattern_or_guess_returns_empty(
+    cache: compendium_cache.CacheDB,
+) -> None:
+    """A pattern without a table, or a guess without rows, finds nothing (no error)."""
+    assert cache.add_entries(PATTERN, guess=[GUESS_A], word=[10])
 
-    assert cache.get_words_for_guess(999, 1) == []
-    assert cache.get_words_for_guess(111, 42) == []
-    cache.close()
-
-
-def test_add_entries_rejects_mismatched_lengths(tmp_path: pathlib.Path) -> None:
-    cache = compendium_cache.CacheDB(tmp_path / "cache.sqlite", patterns=[111], build_mode=True)
-    assert cache.add_entries(111, guess=[1, 2], word=[10]) is False
-    assert cache.add_entries(111, guess=[], word=[]) is False
-    cache.close()
+    assert cache.get_words_for_guess(NO_TABLE_PATTERN, GUESS_A) == []
+    assert cache.get_words_for_guess(PATTERN, UNKNOWN_GUESS) == []
 
 
-def test_add_entries_batch_writes_every_pattern(tmp_path: pathlib.Path) -> None:
-    cache = compendium_cache.CacheDB(
-        tmp_path / "cache.sqlite", patterns=[111, 222, 333], build_mode=True
-    )
+def test_add_entries_rejects_mismatched_lengths(cache: compendium_cache.CacheDB) -> None:
+    """Misaligned or empty guess/word lists are refused."""
+    assert cache.add_entries(PATTERN, guess=[GUESS_A, GUESS_B], word=[10]) is False
+    assert cache.add_entries(PATTERN, guess=[], word=[]) is False
 
+
+def test_add_entries_batch_writes_every_pattern(cache: compendium_cache.CacheDB) -> None:
+    """One batch fills several patterns' tables."""
     assert cache.add_entries_batch(
-        {
-            111: ([1, 2, 3], [10, 20, 30]),
-            222: ([4], [40]),
-        }
+        {PATTERN: ([GUESS_A, GUESS_A], [10, 20]), OTHER_PATTERN: ([GUESS_B], [40])}
     )
 
-    assert sorted(cache.get_entries(111)) == [(1, 10), (2, 20), (3, 30)]
-    assert cache.get_entries(222) == [(4, 40)]
-    assert cache.get_entries(333) == []
-
-    cache.close()
+    assert sorted(cache.get_words_for_guess(PATTERN, GUESS_A)) == [10, 20]
+    assert cache.get_words_for_guess(OTHER_PATTERN, GUESS_B) == [40]
 
 
 def test_add_entries_batch_skips_mismatched_pattern_but_writes_others(
-    tmp_path: pathlib.Path,
+    cache: compendium_cache.CacheDB,
 ) -> None:
-    cache = compendium_cache.CacheDB(
-        tmp_path / "cache.sqlite", patterns=[111, 222], build_mode=True
-    )
-
+    """A misaligned entry is skipped without failing the rest of the batch."""
     assert cache.add_entries_batch(
-        {
-            111: ([1, 2], [10]),  # mismatched lengths - skipped, not fatal to the whole batch
-            222: ([4], [40]),
-        }
+        {PATTERN: ([GUESS_A, GUESS_B], [10]), OTHER_PATTERN: ([GUESS_B], [40])}
     )
 
-    assert cache.get_entries(111) == []
-    assert cache.get_entries(222) == [(4, 40)]
-
-    cache.close()
+    assert cache.get_words_for_guess(PATTERN, GUESS_A) == []
+    assert cache.get_words_for_guess(OTHER_PATTERN, GUESS_B) == [40]
 
 
-def test_reopening_existing_cache_preserves_data(tmp_path: pathlib.Path) -> None:
-    db_path = tmp_path / "cache.sqlite"
-
-    cache = compendium_cache.CacheDB(db_path, patterns=[111], build_mode=True)
-    _ = cache.add_entries(111, guess=[1], word=[10])
-    cache.close()
+def test_reopening_existing_cache_preserves_data(db_path: "pathlib.Path") -> None:
+    """A built cache reopened without patterns still serves its rows."""
+    _build_one_pair(db_path)
 
     reopened = compendium_cache.CacheDB(db_path)
-    assert reopened.get_entries(111) == [(1, 10)]
+
+    assert reopened.get_words_for_guess(PATTERN, GUESS_A) == [10]
     reopened.close()
 
 
-def test_build_mode_pragmas_are_valid_and_stick(tmp_path: pathlib.Path) -> None:
-    # Regression test for the invalid-pragma-value bug: after building,
-    # re-opening the connection must report real, valid pragma values, not
-    # a silently-ignored "ON" left over from a broken restore step.
-    db_path = tmp_path / "cache.sqlite"
-    cache = compendium_cache.CacheDB(db_path, patterns=[111], build_mode=True)
-    _ = cache.add_entries(111, guess=[1], word=[10])
+def test_build_mode_pragmas_are_valid_and_stick(cache: compendium_cache.CacheDB) -> None:
+    """After a write, a build connection still reports real journal/sync values (OFF/OFF)."""
+    assert cache.add_entries(PATTERN, guess=[GUESS_A], word=[10])
 
     journal_mode = cache.db.execute("PRAGMA journal_mode").fetchone()[0]
     synchronous = cache.db.execute("PRAGMA synchronous").fetchone()[0]
-    assert journal_mode.lower() == "off"
-    assert synchronous == 0  # OFF
-    cache.close()
+
+    assert (journal_mode.lower(), synchronous) == ("off", SYNCHRONOUS_OFF)
 
 
-def test_read_mode_uses_wal_and_normal_synchronous(tmp_path: pathlib.Path) -> None:
-    db_path = tmp_path / "cache.sqlite"
-    build_cache = compendium_cache.CacheDB(db_path, patterns=[111], build_mode=True)
-    _ = build_cache.add_entries(111, guess=[1], word=[10])
-    build_cache.close()
+def test_read_mode_uses_wal_and_normal_synchronous(db_path: "pathlib.Path") -> None:
+    """A read connection uses WAL and NORMAL sync, and serves the rows."""
+    _build_one_pair(db_path)
 
     read_cache = compendium_cache.CacheDB(db_path, build_mode=False)
+
     journal_mode = read_cache.db.execute("PRAGMA journal_mode").fetchone()[0]
     synchronous = read_cache.db.execute("PRAGMA synchronous").fetchone()[0]
-    assert journal_mode.lower() == "wal"
-    assert synchronous == 1  # NORMAL
-    assert read_cache.get_entries(111) == [(1, 10)]
+    assert (journal_mode.lower(), synchronous) == ("wal", SYNCHRONOUS_NORMAL)
+    assert read_cache.get_words_for_guess(PATTERN, GUESS_A) == [10]
     read_cache.close()
 
 
-def test_concurrent_open_of_already_open_cache_does_not_raise(tmp_path: pathlib.Path) -> None:
-    # Regression test: `busy_timeout` used to be set *after* `journal_mode`/
-    # `synchronous`, so opening a second connection to a file another
-    # `CacheDB` already had open (a real scenario once precompute jobs can be
-    # triggered on demand - e.g. re-requesting an already-built language
-    # while its live `LangLauncher.cache` connection is still held) could hit
-    # "database is locked" immediately instead of retrying within the
-    # timeout window. Reproduced originally via a real on-demand rebuild that
-    # raced an already-open cache; this hammers the same race directly.
-    db_path = tmp_path / "cache.sqlite"
-    first = compendium_cache.CacheDB(db_path, patterns=[111], build_mode=True)
-    _ = first.add_entries(111, guess=[1], word=[10])
-    first.close()
+def test_concurrent_open_of_already_open_cache_does_not_raise(db_path: "pathlib.Path") -> None:
+    """Many connections opening an open cache wait for the lock instead of failing.
 
+    `busy_timeout` used to be set after `journal_mode`, so a second connection
+    could hit "database is locked" at once (seen on an on-demand rebuild racing
+    the live launcher's connection).
+    """
+    _build_one_pair(db_path)
     first = compendium_cache.CacheDB(db_path, build_mode=False)
-
-    errors: list[Exception] = []
+    errors: list[sqlite3.Error] = []
 
     def open_second() -> None:
+        """Open and close another connection, recording a "database is locked" failure."""
         try:
-            second = compendium_cache.CacheDB(db_path, build_mode=False)
-            second.close()
-        except Exception as err:  # deliberately broad - this is what we're asserting doesn't happen
+            compendium_cache.CacheDB(db_path, build_mode=False).close()
+        except sqlite3.Error as err:  # the failure under test, collected for the assertion
             errors.append(err)
 
-    threads = [threading.Thread(target=open_second) for _ in range(20)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
+    run_in_threads(open_second, THREAD_COUNT)
     first.close()
-    assert not errors
+
+    assert errors == []

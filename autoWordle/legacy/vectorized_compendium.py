@@ -19,19 +19,23 @@ just with a vectorized inner loop.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from autoWordle.legacy import compendium_cache
 from autoWordle.modules import solver, statics, word_codec
-from autoWordle.modules.computing import Tord, WordCounterByPattern
 
-# `word_codec` encodes letters as `ord(letter) - shift` with `shift = ord('a') - 10`,
-# i.e. every letter (already normalized to lowercase a-z by `unidecode` in
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from autoWordle.legacy import compendium_cache
+    from autoWordle.modules.computing import Tord, WordCounterByPattern
+
+# `word_codec` encodes letters as `ord(letter) - word_codec.LETTER_SHIFT`, i.e. every
+# letter (already normalized to lowercase a-z by `unidecode` in
 # `word_codec.get_words_list`) packs into 10..35 - the 26-letter range this
 # module's per-letter counting loop is sized for.
-_ALPHABET_MIN = 10
+_ALPHABET_MIN = ord("a") - word_codec.LETTER_SHIFT
 _ALPHABET_SIZE = 26
 
 _MISS = int(statics.StatusLetter.MISS)
@@ -120,11 +124,11 @@ def _compute_patterns_for_guess(
 
 
 def stream_pattern_compendium_to_cache(
-    pool_words: set[Tord],
-    cache: compendium_cache.CacheDB,
+    pool_words: set["Tord"],
+    cache: "compendium_cache.CacheDB",
     batch_size: int = _STREAM_BATCH_SIZE,
-    progress_callback: Callable[[float, float], None] | None = None,
-) -> WordCounterByPattern:
+    progress_callback: "Callable[[float, float], None] | None" = None,
+) -> "WordCounterByPattern":
     """Cross-evaluate every ordered pair in `pool_words`, one guess at a time, vectorized.
 
     Same `(guess, word)` pairs as `legacy_compendium.build_pattern_compendium`, but
@@ -152,10 +156,10 @@ def stream_pattern_compendium_to_cache(
             every possible pattern (see `statics.pattern_permutations`).
         batch_size (int): Flush buffered pairs to `cache` once at least this many
             are pending - bounds peak memory independent of word-list size.
-        progress_callback (Callable[[float, float], None] | None): If given, called with `(fraction_done, eta_seconds)`
-            on the same cadence as the progress log line - e.g. to publish
-            progress somewhere observable across processes (see
-            `app.precompute_store`), rather than just the local log.
+        progress_callback (Callable[[float, float], None] | None): If given, called with
+            `(fraction_done, eta_seconds)` on the same cadence as the progress log
+            line - e.g. to publish progress somewhere observable across processes
+            (see `app.precompute_store`), rather than just the local log.
 
     Returns:
         WordCounterByPattern: Pattern -> {guess: occurrence count}.
@@ -165,32 +169,11 @@ def stream_pattern_compendium_to_cache(
     """
     words_list = list(pool_words)
     words_arr = np.array(words_list, dtype=np.int16)
-
-    if words_arr.size and (
-        int(words_arr.min()) < _ALPHABET_MIN
-        or int(words_arr.max()) >= _ALPHABET_MIN + _ALPHABET_SIZE
-    ):
-        alphabet_range = f"[{_ALPHABET_MIN}, {_ALPHABET_MIN + _ALPHABET_SIZE})"
-        actual_range = f"min={int(words_arr.min())}, max={int(words_arr.max())}"
-        raise ValueError(
-            f"Letters must be shifted-ordinal values in {alphabet_range} (see word_codec) - got {actual_range}"
-        )
+    _check_alphabet(words_arr)
 
     word_ints = np.array([word_codec.tord_to_int(word) for word in words_list], dtype=np.int64)
-    word_length = words_arr.shape[1]
     letter_counts = _compute_letter_counts(words_arr)
-
-    word_counter_by_pattern: WordCounterByPattern = {}
-    pending: dict[int, tuple[list[int], list[int]]] = {}
-    pending_count = 0
-
-    def flush() -> None:
-        nonlocal pending_count
-        if pending:
-            _ = cache.add_entries_batch(pending)
-        pending.clear()
-        pending_count = 0
-
+    stream = _CompendiumStream(cache, batch_size, word_length=words_arr.shape[1])
     reporter = solver.ProgressReporter(
         "Building pattern compendium", len(words_list), progress_callback
     )
@@ -198,42 +181,110 @@ def stream_pattern_compendium_to_cache(
     for gi, guess in enumerate(words_list):
         pattern_ints = _compute_patterns_for_guess(words_arr[gi], words_arr, letter_counts)
         reporter.advance(gi + 1)
+        for pattern_val, targets in _pattern_groups(pattern_ints, word_ints, gi):
+            stream.record(guess, int(word_ints[gi]), pattern_val, targets)
+        stream.flush_if_full()
 
-        order = np.argsort(pattern_ints, kind="stable")
-        sorted_patterns = pattern_ints[order]
-        sorted_word_ints = word_ints[order]
-        self_mask = order == gi
+    stream.flush()
+    return stream.word_counter_by_pattern
 
-        boundaries = np.nonzero(np.diff(sorted_patterns))[0] + 1
-        starts = np.concatenate(([0], boundaries))
-        ends = np.concatenate((boundaries, [len(sorted_patterns)]))
 
-        guess_int = int(word_ints[gi])
+def _check_alphabet(words_arr: np.ndarray) -> None:
+    """Refuse letters outside the encoded alphabet, which the letter counts can't index.
 
-        for start, end in zip(starts, ends, strict=True):
-            pattern_val = int(sorted_patterns[start])
-            group_word_ints = sorted_word_ints[start:end]
-            group_self_mask: np.ndarray = self_mask[start:end]
+    Args:
+        words_arr (np.ndarray): Shape `(n, word_length)` int array.
 
-            if group_self_mask.any():
-                # Excludes the (guess, guess) self-pair, matching
-                # `legacy_compendium.build_pattern_compendium`'s `word == guess` skip.
-                group_word_ints = group_word_ints[~group_self_mask]
+    Raises:
+        ValueError: If any letter falls outside `[_ALPHABET_MIN, _ALPHABET_MIN + _ALPHABET_SIZE)`.
+    """
+    if not words_arr.size:
+        return
+    lowest = int(words_arr.min())
+    highest = int(words_arr.max())
+    if lowest >= _ALPHABET_MIN and highest < _ALPHABET_MIN + _ALPHABET_SIZE:
+        return
+    alphabet_range = f"[{_ALPHABET_MIN}, {_ALPHABET_MIN + _ALPHABET_SIZE})"
+    raise ValueError(
+        f"Letters must be shifted-ordinal values in {alphabet_range} (see word_codec)"
+        + f" - got min={lowest}, max={highest}"
+    )
 
-            count = len(group_word_ints)
-            if count == 0:
-                continue
 
-            pattern_tuple = word_codec.tord_from_int(pattern_val, word_length, units=10)
-            word_counter_by_pattern.setdefault(pattern_tuple, {})[guess] = count
+def _pattern_groups(
+    pattern_ints: np.ndarray, word_ints: np.ndarray, guess_index: int
+) -> "Iterator[tuple[int, np.ndarray]]":
+    """Group one guess's targets by pattern, leaving the guess itself out.
 
-            bucket = pending.setdefault(pattern_val, ([], []))
-            bucket[0].extend([guess_int] * count)
-            bucket[1].extend(int(w) for w in group_word_ints)
-            pending_count += count
+    Args:
+        pattern_ints (np.ndarray): Shape `(n,)` packed pattern of the guess against each word.
+        word_ints (np.ndarray): Shape `(n,)` packed words, aligned with `pattern_ints`.
+        guess_index (int): Row of the guess, excluded from its own targets (matching
+            `legacy_compendium.build_pattern_compendium`'s `word == guess` skip).
 
-        if pending_count >= batch_size:
-            flush()
+    Yields:
+        tuple[int, np.ndarray]: Each packed pattern with its non-empty packed targets.
+    """
+    order = np.argsort(pattern_ints, kind="stable")
+    sorted_patterns = pattern_ints[order]
+    sorted_word_ints = word_ints[order]
+    not_self = order != guess_index
 
-    flush()
-    return word_counter_by_pattern
+    boundaries = np.nonzero(np.diff(sorted_patterns))[0] + 1
+    starts = np.concatenate(([0], boundaries))
+    ends = np.concatenate((boundaries, [len(sorted_patterns)]))
+
+    for start, end in zip(starts, ends, strict=True):
+        targets = sorted_word_ints[start:end][not_self[start:end]]
+        if len(targets):
+            yield int(sorted_patterns[start]), targets
+
+
+class _CompendiumStream:
+    """Tally of `(guess, word)` pairs by pattern, flushed to the cache in bounded batches."""
+
+    def __init__(
+        self, cache: "compendium_cache.CacheDB", batch_size: int, word_length: int
+    ) -> None:
+        """Start an empty tally.
+
+        Args:
+            cache (compendium_cache.CacheDB): Where the pairs are written.
+            batch_size (int): Pending pairs that trigger a flush.
+            word_length (int): Letters per word (to unpack pattern ints).
+        """
+        self.cache: compendium_cache.CacheDB = cache
+        self.batch_size: int = batch_size
+        self.word_length: int = word_length
+        self.word_counter_by_pattern: WordCounterByPattern = {}
+        self.pending: dict[int, tuple[list[int], list[int]]] = {}
+        self.pending_count: int = 0
+
+    def record(self, guess: "Tord", guess_int: int, pattern_val: int, targets: np.ndarray) -> None:
+        """Count one guess's targets for one pattern and queue its pairs for the cache.
+
+        Args:
+            guess (Tord): The guess.
+            guess_int (int): The guess, packed.
+            pattern_val (int): The packed pattern.
+            targets (np.ndarray): Packed words giving that pattern for the guess.
+        """
+        pattern_tuple = word_codec.tord_from_int(pattern_val, self.word_length, units=10)
+        self.word_counter_by_pattern.setdefault(pattern_tuple, {})[guess] = len(targets)
+
+        guesses, words = self.pending.setdefault(pattern_val, ([], []))
+        guesses.extend([guess_int] * len(targets))
+        words.extend(int(word) for word in targets)
+        self.pending_count += len(targets)
+
+    def flush_if_full(self) -> None:
+        """Write the pending pairs once there are at least `batch_size` of them."""
+        if self.pending_count >= self.batch_size:
+            self.flush()
+
+    def flush(self) -> None:
+        """Write the pending pairs, if any."""
+        if self.pending:
+            _ = self.cache.add_entries_batch(self.pending)
+        self.pending.clear()
+        self.pending_count = 0

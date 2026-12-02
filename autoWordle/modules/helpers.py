@@ -95,7 +95,11 @@ class LangLauncher:
 
     @override
     def __str__(self) -> str:
-        """Return the class name (used as a client-safe placeholder for this instance)."""
+        """Name the instance by its class: a client-safe placeholder for the live object.
+
+        Returns:
+            str: The class name.
+        """
         return self.__class__.__name__
 
     def narrow_candidates(

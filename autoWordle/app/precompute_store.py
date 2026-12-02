@@ -115,10 +115,28 @@ class PrecomputeJobStore:
     # another worker's connection can't interleave between the two.
 
     def _is_stale(self, updated_timestamp: float, now: float) -> bool:
+        """Tell whether a running job's heartbeat is older than `STALE_TIMEOUT_SECONDS`.
+
+        Args:
+            updated_timestamp (float): The job's last heartbeat (`time.time()`).
+            now (float): The current time.
+
+        Returns:
+            bool: `True` if the job is presumed abandoned.
+        """
         return (now - updated_timestamp) > STALE_TIMEOUT_SECONDS
 
     def _has_other_active_job(self, now: float, lang: str, word_length: int) -> bool:
-        """True if some *other* `(lang, word_length)` is running and not stale."""
+        """Tell whether some *other* `(lang, word_length)` is running and not stale.
+
+        Args:
+            now (float): The current time.
+            lang (str): Language of the job asking.
+            word_length (int): Word length of the job asking.
+
+        Returns:
+            bool: `True` if another live build holds the only concurrency slot.
+        """
         rows = self.db.execute(
             "SELECT updated_timestamp FROM precompute_jobs "
             + "WHERE status = ? AND NOT (lang = ? AND word_length = ?)",
@@ -135,6 +153,14 @@ class PrecomputeJobStore:
         same tick would otherwise both report the same position, and that
         order wouldn't necessarily match what `_claim_next_queued` actually
         processes them in.
+
+        Args:
+            created_timestamp (float): When the job was queued.
+            lang (str): The job's language.
+            word_length (int): The job's word length.
+
+        Returns:
+            int: The job's position, 1 for the next one to run.
         """
         count_ahead = self.db.execute(
             "SELECT COUNT(*) FROM precompute_jobs WHERE status = ? AND "
@@ -155,6 +181,10 @@ class PrecomputeJobStore:
 
         Atomic only inside the caller's `sqlite_utils.transaction`, like every
         read-then-write helper here.
+
+        Returns:
+            tuple[str, int] | None: The claimed `(lang, word_length)`, or `None` if
+            nothing is queued (or another connection claimed it first).
         """
         row = self.db.execute(
             "SELECT lang, word_length FROM precompute_jobs WHERE status = ? "
@@ -354,15 +384,12 @@ class PrecomputeJobStore:
     def get_running_job(self) -> PrecomputeJobStatus | None:
         """Look up whichever job is currently running, if any.
 
-        Lets a queued caller's SSE stream show *something* actively
-        progressing - proof the server hasn't hung - even though it isn't
-        their own job yet. Global concurrency is capped at 1 (see `request`),
-        so there is at most one to find.
+        Lets a queued caller's SSE stream show live progress (proof the server
+        hasn't hung). Concurrency is capped at 1 (see `request`): there is at most one.
 
         Returns:
-            PrecomputeJobStatus | None: The running job's status, or `None`
-            if nothing is currently running (or the only 'running' row is
-            stale - effectively abandoned, not real progress).
+            PrecomputeJobStatus | None: The running job's status, or `None` if
+            nothing runs (a stale 'running' row is abandoned, not progress).
         """
         now = time.time()
 
@@ -395,23 +422,19 @@ class PrecomputeJobStore:
         """Detect a stale RUNNING row, mark it failed, and promote the next queued job if any.
 
         A worker that crashes mid-build never reaches `precompute_jobs.run_precompute_job`'s
-        except block, so `mark_failed`/`_claim_next_queued` are never called for
-        it - without this method, that row stays 'running' forever (frozen
-        progress, per `get_status`), and anything queued behind it stays
-        queued forever too, since nothing else ever revisits it.
+        except block: without this, its row stays 'running' (frozen progress) and
+        everything queued behind it waits forever.
 
-        This store has no ability to actually *run* a promoted job itself
-        (it's just SQLite state) - the caller is responsible for scheduling
-        `precompute_jobs.run_precompute_job` for whatever `(lang, word_length)` this
-        returns. Both the `/precompute` route and the `/precompute_progress`
-        SSE loop call this, so as long as at least one client has either open,
-        a stuck queue gets noticed and restarted within one stale-check cycle.
+        This store can't *run* the promoted job (it is only SQLite state): the
+        caller schedules `precompute_jobs.run_precompute_job` for what this
+        returns. Both the `/precompute` route and the `/precompute_progress` SSE
+        loop call this, so any open client restarts a stuck queue within one
+        stale-check cycle.
 
         Returns:
-            tuple[str, int] | None: The `(lang, word_length)` just promoted
-            to running, if a stale row was found and something was queued
-            behind it - the caller must schedule its execution. `None` if
-            nothing was stale, or nothing was queued to promote.
+            tuple[str, int] | None: The `(lang, word_length)` just promoted to
+            running, which the caller must schedule; `None` if nothing was stale
+            or nothing was queued behind it.
         """
         now = time.time()
 
@@ -448,11 +471,9 @@ class PrecomputeJobStore:
     def prune_finished(self, retention_seconds: float) -> int:
         """Delete DONE/FAILED rows whose last update is older than `retention_seconds`.
 
-        Mirrors `session_store.SessionStore.delete_expired`: called
-        explicitly by the route (not baked into `request()` - `self.lock`
-        isn't reentrant, see the note on the internal helpers above), so
-        every call to `/precompute` also lazily garbage-collects rows nobody
-        will ever query the terminal status of again.
+        Like `session_store.SessionStore.delete_expired`, called by the route
+        rather than from `request()` (`self.lock` isn't reentrant): every
+        `/precompute` call lazily drops the rows no client will read again.
 
         Args:
             retention_seconds (float): Age threshold, in seconds.
