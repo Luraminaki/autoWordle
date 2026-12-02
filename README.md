@@ -1,6 +1,6 @@
 # autoWordle
 
-Ever heard of [Wordle](https://en.wikipedia.org/wiki/Wordle)? No? And here I though I was living under a rock... Anyway, for some reasons, 2 years after watching [3b1b](https://www.3blue1brown.com/lessons/wordle)'s video about it, that topic decided to crawl its way up from the depth of my memory.
+Ever heard of [Wordle](https://en.wikipedia.org/wiki/Wordle)? No? And here I thought I was living under a rock... Anyway, for some reasons, 2 years after watching [3b1b](https://www.3blue1brown.com/lessons/wordle)'s video about it, that topic decided to crawl its way up from the depth of my memory.
 
 I had a couple of goals this time around:
 - Try to make an "efficient" solver (reasonably fast, with a low impact on the RAM, and reasonably accurate)
@@ -47,7 +47,7 @@ The frontend is same-origin, so there's no CORS middleware.
 
 **Caching** (`webapp/frontend.py`): at startup the server hashes every
 stylesheet and module of `frontend/` and serves `index.html` rewritten with
-`?v=<content hash>` URLs: its stylesheet and entry script links, an import
+`?v=<content hash>` URLs: its stylesheet links and entry script, an import
 map sending each module's plain URL to its versioned one, and a
 `modulepreload` link per module (so they download in parallel). The list
 comes from the files: a new module needs no edit. A versioned URL is cached
@@ -84,8 +84,8 @@ loads nothing.
   `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` (default `5`) for `POST /precompute`.
   The client is identified by the TCP peer address, or by the
   `client_ip_header` request header when one is configured (`null` in the
-  shipped `config.json`; Render sets `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP`,
-  the header Cloudflare in front of it fills in) and holds an IP address -
+  shipped `config.json`; on Render, set `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP`
+  in the service's Environment tab: Cloudflare, in front of it, fills that header in) and holds an IP address -
   see [config.json reference](INSTALL.md#configjson-reference).
   At most 10,000 clients are tracked at once: past that, new ones are
   refused (429) until idle ones leave the window.
@@ -99,6 +99,7 @@ autoWordle/                  # the installable package
 │   ├── session_store.py     # SQLite-backed persistent session store
 │   ├── precompute_jobs.py   # runs "Build solver data" jobs and their queue
 │   ├── precompute_store.py  # SQLite-backed precompute job progress/queue/lock
+│   ├── precompute_records.py # typed rows and results of the precompute job store
 │   ├── rate_limiter.py      # in-memory sliding-window rate limiter
 │   ├── display.py           # pure display-formatting helpers (models companion)
 │   ├── schemas.py           # core Pydantic models (settings and their sources, app sources, session state)
@@ -108,6 +109,7 @@ autoWordle/                  # the installable package
 │   ├── app_state.py         # shared state built at startup, injected into routes
 │   ├── api_views.py         # game routes (/api/app/...) and the rate-limit dependencies
 │   ├── precompute_views.py  # /precompute and its SSE progress stream
+│   ├── frontend.py          # versioned frontend URLs (import map, preloads) and cache headers
 │   └── api_schemas.py       # HTTP request/response contracts
 ├── modules/                 # core game/solver engine - no FastAPI dependency
 │   ├── solver.py            # on-the-fly numpy solver: patterns, narrowing, entropy ranking
@@ -219,7 +221,7 @@ served at `/docs`.
 | `/get_word_to_guess` | POST | any | Reveal the hidden word - a deliberate debug cheat, in every mode |
 | `/submit_guess` | POST | Play, Assisted | Submit a guess (`word`), get back its emoji pattern and the session's `current_tries` (counting it: a client expecting another count knows another tab played) |
 | `/get_initial_hints` | POST | Assisted | Solver hints before the first guess (`guess_stats` is `null` in other modes; same shape as below) |
-| `/get_guess_stats` | POST | Solve, Assisted | Narrow the pool with a guess and its pattern (`word`, `pattern`), get solver statistics (`null` in Play mode, or when no candidate matches - the session is then left unchanged): `pool_size` candidates of which `pool_words` lists the best 12, `elimination_suggestions` with the best 5 of each group and `elimination_counts` with each group's size, `pool_letters`/`pool_letters_dupes`, `best_guess` and `information` (bits left) |
+| `/get_guess_stats` | POST | Solve, Assisted | Narrow the pool with a guess and its pattern (`word`, `pattern`), get solver statistics (`null` in Play mode, or when the guess isn't a word of the list or no candidate matches - the session is then left unchanged): `pool_size` candidates of which `pool_words` lists the best 12, `elimination_suggestions` with the best 5 of each group and `elimination_counts` with each group's size, `pool_letters`/`pool_letters_dupes`, `best_guess` and `information` (bits left) |
 | `/precompute` | POST | - | Build (or join the build of) the solver data for `lang`/`word_length` |
 | `/precompute_progress` | GET | - | SSE stream of a build's progress/ETA (`?lang=...&word_length=...`) until it ends |
 
@@ -319,7 +321,8 @@ cleared on close), every game screen shows its session ID with a copy
 button - paste it into the "Resume a session" box on the setup screen to
 pick up where you left off, as long as the session itself still exists on
 the server: it expires after `SESSION_TTL_SECONDS` of inactivity (30 minutes
-in the shipped `config.json`), can be evicted by newer sessions once
+in the shipped `config.json`; only a guess, a Reset or a Solve guess counts as
+activity - opening or reloading the page doesn't), can be evicted by newer sessions once
 `MAX_SESSIONS` is reached, and on Render doesn't survive a restart. A game
 the server no longer has (expired, or ended with New Game in another tab)
 sends you back to the setup screen with a message; a game also played in

@@ -3,7 +3,8 @@
 
 Split out from `models` since these are stateless conversion functions with
 no session/app-state concerns of their own - they're only ever called from
-`models.get_guess_stats` to shape its response.
+`models._build_guess_stats`, which shapes the answers of both
+`models.get_guess_stats` and `models.get_initial_hints`.
 
 @author: Luraminaki
 @rules: https://en.wikipedia.org/wiki/Wordle

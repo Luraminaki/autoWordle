@@ -25,7 +25,7 @@ Two install options below, and every OS section shows both:
 - `pip install -e .` - just the app itself (FastAPI, uvicorn, numpy, ...) -
   all you need to **run** the game.
 - `pip install -e ".[dev]"` - adds the test and quality tools (`pytest`,
-  `pytest-cov`, `httpx2`, `pytest-playwright`, `ruff`, `basedpyright`,
+  `pytest-cov`, `httpx2`, `pytest-playwright` (with `playwright`), `ruff`, `basedpyright`,
   `pylint`, `radon`, `vulture`) and `fastapi-cli` (`fastapi dev autoWordle/main.py`) on top -
   only needed if you're going to **run the tests or lint** (see
   [Running the tests](#running-the-tests)). Skip it if you just want to play.
@@ -95,7 +95,7 @@ pip install -e .
 From the repository root, with the virtual environment activated:
 
 ```bash
-uvicorn autoWordle.main:app --reload --port 10000
+uvicorn autoWordle.main:app --reload --reload-include '*.js' --reload-include '*.css' --reload-include '*.html' --port 10000
 ```
 
 Then open **http://127.0.0.1:10000/** in a browser to play - the same
@@ -106,7 +106,11 @@ isn't in the repository: the setup screen's "Build solver data" button
 builds it in a few seconds (see [Building solver data](#building-solver-data)).
 
 **`--reload` is for development only** - it watches source files and
-restarts the process on every change. To serve it for real, drop it and bind
+restarts the process on every change. It only watches Python files unless
+told otherwise: the `--reload-include` options make it restart on frontend
+edits too, which the server needs to give an edited stylesheet or module its
+new versioned URL (it hashes them at startup; until then an edited file is
+served uncached, under its old URL). To serve it for real, drop it and bind
 explicitly with `--host 0.0.0.0` (uvicorn otherwise defaults to `127.0.0.1`,
 loopback-only, which isn't reachable from outside the machine/container):
 
@@ -168,21 +172,26 @@ screen and starts a new game), and so is the solver data: the first Solve/Assist
 language/word length after a restart shows "Build solver data" again - a few
 seconds. Locally, all of it persists (see [Running the app](#running-the-app)).
 
-**Before deploying**, add this environment variable in the service's
+**Before deploying**, add these environment variables in the service's
 **Environment** tab:
 
 | Key | Value |
 | --- | --- |
 | `AUTOWORDLE_CLIENT_IP_HEADER` | `CF-Connecting-IP` |
+| `AUTOWORDLE_MAX_CONCURRENT_RANKINGS` | `1` (recommended for Render's small instances) |
 
 Render puts Cloudflare in front of every web service. Cloudflare sets the
 `CF-Connecting-IP` header to the real client address (and rejects requests
 that try to send their own), so with this variable rate limits apply per
 visitor. Without it nothing breaks, but every visitor shares one rate-limit
 budget (Render's proxy address). Don't set it anywhere else: a client could
-send its own header and pick its own rate-limit key. Set
-`AUTOWORDLE_MAX_CONCURRENT_RANKINGS` there too if the instance has fewer CPUs
-than its container reports (see [Overriding settings](#overriding-settings)).
+send its own header and pick its own rate-limit key.
+
+`AUTOWORDLE_MAX_CONCURRENT_RANKINGS` caps the solver rankings running at
+once (each takes about 10-15 MB): Render's small instances have little memory
+and fewer CPUs than their container may report, which the default (one per
+CPU) would trust. The startup log line "Up to N solver ranking(s) at once"
+shows the value in effect (see [Overriding settings](#overriding-settings)).
 
 **Logs**: read them in Render's log stream (the console output). The
 `autoWordle.<pid>.log` files are written too, but on the ephemeral disk.
@@ -356,5 +365,7 @@ in quoted annotations (`if TYPE_CHECKING:` imports); unused imports are
 
 CI (`.github/workflows/ci.yml`, on pushes to `main` and pull requests) runs
 all of the above: the Python checks on 3.12, `pytest -m "not e2e"` on 3.12,
-3.13 and 3.14, ESLint and the Node unit tests on Node 24 and 26, and the
-end-to-end tests in Chromium.
+3.13 and 3.14 (without Node: the frontend job runs the Node unit tests), ESLint
+and the Node unit tests on Node 24 and 26, and the end-to-end tests in
+Chromium, whose traces and screenshots are uploaded as the `e2e-test-results`
+artifact when one fails.

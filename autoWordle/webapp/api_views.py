@@ -359,8 +359,9 @@ def get_guess_stats(
         state (app_state.AppState): The application state.
 
     Returns:
-        api_schemas.GuessStatsResponse: The statistics (`None` when the guess or
-        pattern leaves no candidate, or in PLAY mode), or the refusal.
+        api_schemas.GuessStatsResponse: The statistics (`None` when the guess isn't a
+        word of the list or the pattern leaves no candidate - the session is then left
+        unchanged - or in PLAY mode), or the refusal.
     """
     response_type = api_schemas.GuessStatsResponse
     if (session := _load_session(state.sessions, request.session_uuid)) is None:

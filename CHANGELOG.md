@@ -1,6 +1,6 @@
 # CHANGELOG
 
-- 0.4.0: On-the-fly solver, bug fixes, and an API/config clean-up.
+- 0.4.0: On-the-fly solver, bug fixes, faster frontend, and an API/config clean-up.
   - **Solver**: a new numpy solver (`modules/solver.py`) computes patterns
     and rankings on the fly, so "Build solver data" now takes seconds and
     writes only `<list>_<N>_info.csv`: `wordle.txt` at 5 letters went from
@@ -27,21 +27,19 @@
     - Reset didn't clear the previous hints in Assisted mode, and allowed
       switching to Solve/Assisted without solver data (it now checks the
       mode like creation does).
-    - The "Build solver data" button left Start disabled after the build.
     - Elimination suggestions were labelled one too high (a 5-letter game's
       best group showed "6"); they're now listed from most to least letters
       covered. Letters known from several guesses were counted twice, and
       the hints flagged letters as repeated when they weren't.
     - Running out of tries reported `INVALID_WORD` instead of
       `NO_TRIES_REMAINING`.
-    - Fast clicks after a Reset or New game could apply a stale answer to
-      the new game.
     - The shipped `MAX_SESSIONS` was 5: a sixth concurrent game was refused.
       It's now 200, and a full store evicts the least recently active
       session instead of refusing new ones.
     - On Render every visitor shared one rate-limit budget (Render's proxy
-      address); limits are now per visitor once Render's environment sets
-      `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP` (see `client_ip_header` below).
+      address); limits are now per visitor once
+      `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP` is set in the service's
+      Environment tab (see `client_ip_header` below).
       Only a header holding an IP address is used, and the limiter tracks at
       most 10,000 visitors at once, so forged headers can't exhaust memory.
       Rate-limit windows no longer jump with the system clock.
@@ -58,12 +56,10 @@
     - Log files: each process writes its own `autoWordle.<pid>.log` (workers
       used to race on one file's rotation). An unexpected error's traceback
       is logged once (by the server), not twice.
-    - A `max_tries` over 50 showed "[object Object]" instead of the
-      validation message.
     - The self-play script's median and failure counts were wrong.
     - A `default_word_lengths` length a word list has no word of (`6` with
       `wordle.txt`) stopped startup: that list now just doesn't offer it
-      (logged), and the setup screen only offers each language's own lengths.
+      (logged).
     - With `use_compendium`, the compendium's database connections were
       never closed (the test suite failed with `ResourceWarning` on Python
       3.13 and 3.14): they're now closed at shutdown. A failing compendium
@@ -79,10 +75,13 @@
     - An expired session stayed playable until someone created a game or
       opened the setup screen (which purge them): it's now refused as
       `SESSION_NOT_FOUND` as soon as it's idle for `SESSION_TTL_SECONDS`.
+      Only a guess, a Reset or a Solve guess counts as activity: opening or
+      reloading the page doesn't keep a game alive.
     - Many simultaneous solver requests could exhaust a 512 MB instance
       (40 full-list rankings on `fr.txt` at 8 letters: +579 MB): at most one
       ranking per usable CPU now runs at once, and pattern codes take half
-      the memory (+69 MB with 2 CPUs, same total time).
+      the memory (+69 MB with 2 CPUs, same total time). On Render, set
+      `AUTOWORDLE_MAX_CONCURRENT_RANKINGS=1` (see INSTALL).
   - **API**: CORS removed (the frontend is same-origin). New error codes
     `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
     session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Refusals that
@@ -94,7 +93,15 @@
     errors are HTTP 500 with `{"status": "ERROR", "error": "INTERNAL_ERROR"}`,
     invalid requests (including malformed patterns and `max_tries` over 50)
     HTTP 422. `/get_word_to_guess` answers in every mode (a deliberate
-    debug cheat). `/docs` shows the real version. See [API](README.md#api).
+    debug cheat). `/get_app_sources` lists each language's `word_lengths`,
+    and a Play game at a length not loaded at startup loads it instead of
+    answering `UNAVAILABLE_LANGUAGE_LENGTH`. `/create_game_session` answers
+    the new session's `session_stats`, `/submit_guess` the session's
+    `current_tries`, and the hints (`guess_stats`) gain `pool_size` and
+    `elimination_counts` while `pool_words` and `elimination_suggestions`
+    keep only what the panel shows. Every answer carries a `Cache-Control`
+    header (API answers `no-store`). `/docs` shows the real version. See
+    [API](README.md#api).
   - **Config** (see [config.json reference](INSTALL.md#configjson-reference)):
     new `min_word_length`/`max_word_length` (default 4-8),
     `client_ip_header` (default and shipped `null`; on Render set
@@ -116,17 +123,19 @@
     declared as an SPDX expression (`GPL-3.0-only`; building needs
     setuptools 77.0.3+, which pip fetches itself), which silences
     setuptools' deprecation warning, and `build/` (left by `pip install .`)
-    is git-ignored.
-  - **Frontend tooling** (development only; Render's build is unchanged):
+    is git-ignored. pylint leaves line length to ruff.
+  - **Frontend tooling and code** (tooling for development only; Render's build is unchanged):
     ESLint (`package.json`, `eslint.config.js`: recommended rules plus
     complexity, size, `eqeqeq` and `prefer-const` limits), Node unit tests
     of the frontend modules (`tests/js/`, run by `pytest` too), end-to-end
     tests in Chromium (`tests/e2e/`, marked `e2e`, with `pytest-playwright`
     in the `[dev]` extras), and a GitHub Actions CI running every check and
-    suite. The hints panel, board, keyboard, precompute progress and API
-    error handling were split into smaller functions for the limits, with
-    no change in behaviour; unused status constants were dropped. pylint
-    leaves line length to ruff.
+    suite. The stylesheet is split by screen (`frontend/css/base.css`,
+    `setup.css`, `game.css`, `solve.css`, `hints.css`, `modal.css`) with one
+    light/dark palette (`light-dark()`), and the game screen's guess flow,
+    the hints panel, board, keyboard, precompute progress and API error
+    handling were split into smaller functions for the limits (ESLint has
+    no exception left); unused status constants were dropped.
   - **Frontend fixes** (found playing the real app in a browser):
     - Pressing Enter after clicking a button (Reset, New Game, the layout
       toggle, "?") also clicked it again: a guess typed after a Reset reset
@@ -155,19 +164,23 @@
       panel shows the current hints instead of an empty box.
     - Typing during a slow start of an Assisted game could be wiped out
       when the opening hints arrived.
-    - After a Reset, a loss banner from before the reset could appear on
-      the new game. When the answer can't be fetched at the end of a lost
-      game, the banner now says why.
-    - "Build solver data" never showed that it was done, kept reporting its
-      progress after you picked another language or length (and even during
-      a game), and showed "~0s left" before starting. Losing the server
+    - Fast clicks after a Reset or New game could apply a stale answer to
+      the new game, and a loss banner from before a Reset could appear on
+      the new one. When the answer can't be fetched at the end of a lost
+      game, the banner now says why. Letters typed while the winning guess
+      flipped stayed on the board under the banner.
+    - "Build solver data" left Start disabled after the build, never showed
+      that it was done, kept reporting its progress after you picked another
+      language or length (and even during a game), and showed "~0s left"
+      before starting. Losing the server
       during a build or on page load left the setup screen stuck with a
       misleading message: it now says what happened and offers "Try again".
     - The setup screen only offered the configured default lengths: it now
       offers every length (4 to 8) the language's word list has, Play
       starting at once and Solve/Assisted offering to build their data.
-    - A Max tries of 0 silently became 6, and over 50 showed an unclear
-      server message; both are now refused with the allowed range.
+    - A Max tries of 0 silently became 6, and over 50 showed
+      "[object Object]", then an unclear server message; both are now
+      refused with the allowed range.
     - The header's version and game count stayed empty when the page opened
       straight into a game.
     - A corrupt saved session broke the page's start; only the session ID
@@ -188,28 +201,16 @@
       all candidates. The guide pointed to a "Resume a session" heading
       that didn't exist; it does now.
     - The server log spelled a refused Solve guess as letter codes.
-  - **API** (with these fixes): `/get_app_sources` lists each language's
-    `word_lengths`, `/submit_guess` answers the session's `current_tries`,
-    and a Play game at a length not loaded at startup loads it instead of
-    answering `UNAVAILABLE_LANGUAGE_LENGTH`.
-  - **Frontend code**: the stylesheet is split by screen
-    (`frontend/css/base.css`, `setup.css`, `game.css`, `solve.css`,
-    `hints.css`, `modal.css`), with one light/dark palette (`light-dark()`),
-    and the game screen's guess flow was split up (ESLint's complexity
-    exception is gone).
   - **Faster pages and hints** (measured on a throttled phone profile:
     150 ms latency, 1.6 Mbps down, 4x slower CPU):
     - The hints answers carry only what the panel shows (the best 12
       candidates, the best 5 suggestions of each group, and how many there
       are): an `en.txt` 6-letter opening went from 282 KB to 1.2 KB,
       `wordle.txt`'s from 83 KB to 1.0 KB, and a guess's hints from up to
-      142 KB to about 1 KB. API: `guess_stats` gains `pool_size` and
-      `elimination_counts`; `pool_words` and `elimination_suggestions` are
-      cut to those lists.
+      142 KB to about 1 KB.
     - Starting an Assisted game shows its hints in 0.4 s instead of 1.0 s
       (`wordle.txt`) and 2.0 s (`en.txt`, 6 letters), and the board in
-      0.2 s instead of 0.4 s: `/create_game_session` now answers the new
-      session's `session_stats`, so no second request is needed.
+      0.2 s instead of 0.4 s: the game is created and shown in one request.
     - After a guess in Assisted mode, the hints are asked for while the
       tiles flip and appear as soon as they're done (1.6 s -> 1.3-1.4 s from
       Enter to updated hints).
@@ -220,7 +221,8 @@
       visit is ready in 1.23 s instead of 1.49 s. The page itself is now
       always revalidated, so a deploy is never hidden behind a stale cache;
       that costs a returning visit one round trip (0.20 s -> 0.36 s, a
-      reload is unchanged at 0.36 s). API answers are never cached.
+      reload is unchanged at 0.36 s). A proxy's weakened ETag (Cloudflare)
+      still gets the short "not modified" answer.
 - 0.3.1: Backend hardening and frontend polish.
   Every API route is now rate-limited per client IP (`DEFAULT_RATE_LIMIT_PER_MINUTE`,
   default 60/min), with a stricter dedicated limit on `POST /precompute`
