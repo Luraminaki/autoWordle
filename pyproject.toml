@@ -16,16 +16,17 @@ authors = [
 # reach a deploy unnoticed); lower bounds are the series the app is tested on.
 dependencies = [
     "fastapi>=0.163,<1",
-    "fastapi-cli>=0.0.33,<1",
     "numpy>=2.5,<3",
     "pydantic>=2.14,<3",
     "unidecode>=1.4,<2",
-    # The start command runs uvicorn directly: declared, not left to fastapi-cli.
+    # The start command runs uvicorn directly: declared, not left to another package.
     "uvicorn[standard]>=0.54,<1",
 ]
 
 [project.optional-dependencies]
 dev = [
+    # Only for `fastapi dev autoWordle/main.py`; the app itself runs on uvicorn.
+    "fastapi-cli>=0.0.33,<1",
     "ruff>=0.8",
     "basedpyright>=1.40",
     "pytest>=8.0",

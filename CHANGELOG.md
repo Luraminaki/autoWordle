@@ -100,8 +100,9 @@
     not behind Cloudflare) and `use_compendium`. Unknown keys are now
     rejected at startup (remove `compute_best_opening` from an old
     `config.json`), and so is an invalid `logging_level`.
-  - **Deployment and tooling**: `uvicorn` is a declared dependency, runtime
-    dependencies have upper bounds, and INSTALL documents the Render setup
+  - **Deployment and tooling**: `uvicorn` is a declared dependency,
+    `fastapi-cli` moved to the `[dev]` extras (the app never needed it at
+    runtime), runtime dependencies have upper bounds, and INSTALL documents the Render setup
     (one worker; data lost on restart). Dev tools now include
     `basedpyright`, `pylint`, `radon`, `vulture` and `httpx2` (replacing
     `httpx`); warnings fail the test suite, and convention tests check

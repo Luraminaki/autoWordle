@@ -141,4 +141,5 @@ def create_app(app_root: "pathlib.Path | None" = None, *, setup_logging: bool = 
 
 app = create_app()
 
+# Development alternative to `uvicorn --reload` (fastapi-cli comes with the [dev] extras):
 # fastapi dev autoWordle/main.py

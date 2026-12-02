@@ -25,9 +25,9 @@ Two install options below, and every OS section shows both:
   all you need to **run** the game.
 - `pip install -e ".[dev]"` - adds the test and quality tools (`pytest`,
   `pytest-cov`, `httpx2`, `ruff`, `basedpyright`, `pylint`, `radon`,
-  `vulture`) on top - only needed if you're going to **run the tests or
-  lint** (see [Running the tests](#running-the-tests)). Skip it if you just
-  want to play.
+  `vulture`) and `fastapi-cli` (`fastapi dev autoWordle/main.py`) on top -
+  only needed if you're going to **run the tests or lint** (see
+  [Running the tests](#running-the-tests)). Skip it if you just want to play.
 
 ## Windows
 
