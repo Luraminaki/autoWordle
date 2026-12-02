@@ -178,7 +178,13 @@ takes minutes for the large dictionaries.
   - `python -m scripts.profiling.read_profile <file.prof>`: cProfile report
     reader (`--help` for the options)
 - `tests/` - pytest suite, runs against a tiny synthetic word list
-  (`tests/data/mini.txt`), never the real `data/` files
+  (`tests/data/mini.txt`), never the real `data/` files; `tests/js/` holds
+  the frontend's Node unit tests and `tests/e2e/` the end-to-end tests
+  (Playwright, Chromium)
+- `package.json`, `eslint.config.js` - the frontend's lint and unit-test
+  tooling (development only: the app and its deployment don't use Node)
+- `.github/workflows/ci.yml` - CI: Python checks and tests, ESLint and Node
+  unit tests, end-to-end tests
 - `screenshots/` - the images in this README
 
 ## API

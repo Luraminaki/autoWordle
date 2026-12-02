@@ -117,6 +117,16 @@
     setuptools 77.0.3+, which pip fetches itself), which silences
     setuptools' deprecation warning, and `build/` (left by `pip install .`)
     is git-ignored.
+  - **Frontend tooling** (development only; Render's build is unchanged):
+    ESLint (`package.json`, `eslint.config.js`: recommended rules plus
+    complexity, size, `eqeqeq` and `prefer-const` limits), Node unit tests
+    of the frontend modules (`tests/js/`, run by `pytest` too), end-to-end
+    tests in Chromium (`tests/e2e/`, marked `e2e`, with `pytest-playwright`
+    in the `[dev]` extras), and a GitHub Actions CI running every check and
+    suite. The hints panel, board, keyboard, precompute progress and API
+    error handling were split into smaller functions for the limits, with
+    no change in behaviour; unused status constants were dropped. pylint
+    leaves line length to ruff.
 - 0.3.1: Backend hardening and frontend polish.
   Every API route is now rate-limited per client IP (`DEFAULT_RATE_LIMIT_PER_MINUTE`,
   default 60/min), with a stricter dedicated limit on `POST /precompute`

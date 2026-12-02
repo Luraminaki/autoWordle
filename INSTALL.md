@@ -25,8 +25,8 @@ Two install options below, and every OS section shows both:
 - `pip install -e .` - just the app itself (FastAPI, uvicorn, numpy, ...) -
   all you need to **run** the game.
 - `pip install -e ".[dev]"` - adds the test and quality tools (`pytest`,
-  `pytest-cov`, `httpx2`, `ruff`, `basedpyright`, `pylint`, `radon`,
-  `vulture`) and `fastapi-cli` (`fastapi dev autoWordle/main.py`) on top -
+  `pytest-cov`, `httpx2`, `pytest-playwright`, `ruff`, `basedpyright`,
+  `pylint`, `radon`, `vulture`) and `fastapi-cli` (`fastapi dev autoWordle/main.py`) on top -
   only needed if you're going to **run the tests or lint** (see
   [Running the tests](#running-the-tests)). Skip it if you just want to play.
 
@@ -271,9 +271,39 @@ that language after a restart.
 Requires the `[dev]` extras (`pip install -e ".[dev]"` - see above) if you
 only installed the base package so far.
 
+Two more one-time steps for the frontend's tests and lint (development only:
+neither the app nor its deployment uses Node):
+
 ```bash
-pytest
+playwright install chromium   # the browser of the end-to-end tests (Linux CI: --with-deps)
+npm ci                        # ESLint, from package-lock.json; needs Node 24+ and npm
 ```
+
+Then, from the repository root (or `pytest <repo>/tests` from anywhere):
+
+```bash
+pytest                  # everything, end-to-end tests included (runs them last)
+pytest -m "not e2e"     # the fast path: no browser needed
+pytest -m e2e           # only the end-to-end tests
+```
+
+- **Python tests** (`tests/test_*.py`).
+- **Frontend unit tests** (`tests/js/*.test.mjs`, `node:test`): the frontend's
+  modules (statics, api with a stubbed `fetch`, storage, keyboard, board,
+  hints, precompute) run in Node against a minimal fake DOM
+  (`tests/js/support/fake_dom.mjs`). `tests/test_frontend_unit.py` runs them
+  through `node --test`, so `pytest` covers them; it's skipped when `node`
+  isn't on `PATH`. Run them alone with `npm test` (no `npm ci` needed). They
+  live in `tests/js/`, not `frontend/`, which the server publishes as is.
+- **End-to-end tests** (`tests/e2e/`, marked `e2e`): start the real server
+  (`uvicorn` on the app factory, in a subprocess, on a throwaway app root
+  holding the mini list, with raised rate limits) and play it in headless
+  Chromium: setup screen, a win, a loss, a refused word, a reload that
+  resumes the game, feedback colors on a repeated letter. Each game's answer
+  is read from `/get_word_to_guess`; waits are on the page's state (the
+  tries badge, finished CSS animations), never on fixed delays. Add
+  `--headed` to watch them, `--tracing retain-on-failure` to keep a trace
+  of a failure in `test-results/`.
 
 Tests run against a tiny synthetic word list (`tests/data/mini.txt`) and never
 touch the real `data/` folder. Any warning fails the suite
@@ -299,7 +329,20 @@ radon cc -s -n C autoWordle scripts   # prints any function above grade B
 vulture --min-confidence 80 --ignore-names cls autoWordle scripts | grep -v "unused import"
 ```
 
+The frontend's lint (after `npm ci`; `eslint.config.js`: ESLint's recommended
+rules, plus complexity at most 10, functions of at most 50 lines (comments
+and blank lines aside), files of at most 500, `eqeqeq`, `prefer-const`):
+
+```bash
+npx eslint .
+```
+
 Each prints nothing (or a clean summary) when everything passes. `vulture`'s
 "unused import" lines are filtered out because it can't see names used only
 in quoted annotations (`if TYPE_CHECKING:` imports); unused imports are
 `ruff`'s job.
+
+CI (`.github/workflows/ci.yml`, on pushes to `main` and pull requests) runs
+all of the above: the Python checks on 3.12, `pytest -m "not e2e"` on 3.12,
+3.13 and 3.14, ESLint and the Node unit tests on Node 24 and 26, and the
+end-to-end tests in Chromium.
