@@ -71,6 +71,10 @@
       the next queued build while another one ran. Each build now owns its
       job: a reclaimed or restarted build's progress and result are dropped,
       and two builds of one word list no longer share a temporary file.
+    - Many simultaneous solver requests could exhaust a 512 MB instance
+      (40 full-list rankings on `fr.txt` at 8 letters: +579 MB): at most one
+      ranking per usable CPU now runs at once, and pattern codes take half
+      the memory (+69 MB with 2 CPUs, same total time).
   - **API**: CORS removed (the frontend is same-origin). New error codes
     `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
     session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Unexpected

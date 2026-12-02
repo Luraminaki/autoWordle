@@ -8,8 +8,9 @@
 import enum
 import itertools as it
 
-# Longest word the solver can handle: its base-3 pattern codes are int32, and
-# 3**19 - 1 is the largest all-EXACT code that still fits (3**20 overflows).
+# Longest word the solver can handle: its base-3 pattern codes are int32 arrays
+# (`solver.pattern_codes`), and 3**19 - 1 is the largest all-EXACT code that still
+# fits (3**20 - 1 overflows int32).
 MAX_SUPPORTED_WORD_LENGTH = 19
 
 

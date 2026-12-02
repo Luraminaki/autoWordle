@@ -17,6 +17,8 @@ in guess order while the target still has an unmatched copy of that letter.
 """
 
 import logging
+import os
+import threading
 import time
 from typing import TYPE_CHECKING
 
@@ -42,10 +44,30 @@ PROGRESS_INTERVAL_SECONDS = 5.0
 # word-list size.
 _CHUNK_PAIRS = 1 << 18
 
-_MISS_DIGIT = 0
-_MISPLACED_DIGIT = 1
-_EXACT_DIGIT = 2
+# Pattern digits as int8 scalars: `np.where` on Python ints would build int64 planes,
+# and adding those to the int32 codes would silently widen every code array to int64.
+_MISS_DIGIT = np.int8(0)
+_MISPLACED_DIGIT = np.int8(1)
+_EXACT_DIGIT = np.int8(2)
 _BASE = 3
+
+
+def ranking_slots() -> int:
+    """Number of rankings allowed to run at once: one per CPU this process may use.
+
+    Returns:
+        int: The CPUs in this process's affinity mask (where the OS reports one), else
+        the machine's CPU count, at least 1.
+    """
+    if hasattr(os, "sched_getaffinity"):
+        return max(1, len(os.sched_getaffinity(0)))
+    return max(1, os.cpu_count() or 1)
+
+
+# Bounds concurrent rankings: each one peaks at ~10-15 MB of numpy work arrays, and
+# FastAPI's pool runs up to 40 requests at once (~600 MB, over a 512 MB instance).
+# More rankings than CPUs would only share the same cores anyway.
+_RANKING_SLOTS = threading.BoundedSemaphore(ranking_slots())
 
 
 class ProgressReporter:
@@ -253,6 +275,8 @@ def rank_by_entropy(
 ) -> "WordsInformation":
     """Rank `guesses` by expected information gain against the `targets` pool.
 
+    At most one ranking per CPU runs at a time (see `_RANKING_SLOTS`); others wait.
+
     Args:
         guesses (Sequence[Tord]): Candidate guesses to rank.
         targets (AbstractSet[Tord]): Possible answers, equally likely.
@@ -270,17 +294,18 @@ def rank_by_entropy(
     if not guesses or not targets:
         return []
 
-    targets_arr = encode_words(targets)
-    guesses_arr = encode_words(guesses)
-    chunk = max(1, _CHUNK_PAIRS // len(targets_arr))
-    entropies = np.empty(len(guesses_arr))
-    reporter = ProgressReporter("Ranking words by entropy", len(guesses_arr), progress_callback)
+    with _RANKING_SLOTS:
+        targets_arr = encode_words(targets)
+        guesses_arr = encode_words(guesses)
+        chunk = max(1, _CHUNK_PAIRS // len(targets_arr))
+        entropies = np.empty(len(guesses_arr))
+        reporter = ProgressReporter("Ranking words by entropy", len(guesses_arr), progress_callback)
 
-    for start in range(0, len(guesses_arr), chunk):
-        codes = pattern_codes(guesses_arr[start : start + chunk], targets_arr)
-        if not include_self_match:
-            codes[codes == all_exact_code(targets_arr.shape[1])] = -1
-        entropies[start : start + chunk] = _row_entropies(codes, len(targets_arr))
-        reporter.advance(min(start + chunk, len(guesses_arr)))
+        for start in range(0, len(guesses_arr), chunk):
+            codes = pattern_codes(guesses_arr[start : start + chunk], targets_arr)
+            if not include_self_match:
+                codes[codes == all_exact_code(targets_arr.shape[1])] = -1
+            entropies[start : start + chunk] = _row_entropies(codes, len(targets_arr))
+            reporter.advance(min(start + chunk, len(guesses_arr)))
 
     return sort_by_entropy(zip(guesses, entropies.tolist(), strict=True), targets)

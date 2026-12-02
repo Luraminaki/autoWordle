@@ -3,6 +3,7 @@
 
 import itertools
 import math
+import os
 from collections import Counter
 
 import numpy as np
@@ -303,3 +304,75 @@ def test_encode_words_shape() -> None:
 
     assert encoded.shape == (2, 5)
     assert encoded.dtype == np.int16
+
+
+def test_pattern_codes_are_int32_up_to_the_longest_supported_word() -> None:
+    """Codes stay int32 (they used to widen to int64), and the longest word's all-EXACT fits."""
+    word = tuple(range(10, 10 + statics.MAX_SUPPORTED_WORD_LENGTH))
+    encoded = solver.encode_words([word])
+
+    codes = solver.pattern_codes(encoded, encoded)
+
+    assert codes.dtype == np.int32
+    assert int(codes[0, 0]) == solver.all_exact_code(statics.MAX_SUPPORTED_WORD_LENGTH)
+
+
+class _RecordingSlot:
+    """Stands in for the ranking semaphore, recording whether a slot is held."""
+
+    def __init__(self) -> None:
+        """Start with no slot held."""
+        self.held: bool = False
+
+    def __enter__(self) -> None:
+        """Take the slot."""
+        self.held = True
+
+    def __exit__(self, *_exc: object) -> None:
+        """Give the slot back.
+
+        Args:
+            *_exc (object): Ignored exception details.
+        """
+        self.held = False
+
+
+def test_rank_by_entropy_computes_only_while_holding_a_ranking_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every pattern matrix of a ranking is computed inside the concurrency bound."""
+    slot = _RecordingSlot()
+    monkeypatch.setattr(solver, "_RANKING_SLOTS", slot)
+    real_pattern_codes = solver.pattern_codes
+    held_while_computing: list[bool] = []
+
+    def recording_pattern_codes(guesses: np.ndarray, targets: np.ndarray) -> np.ndarray:
+        """Record whether the slot is held, then compute as usual.
+
+        Args:
+            guesses (np.ndarray): Guesses, encoded.
+            targets (np.ndarray): Targets, encoded.
+
+        Returns:
+            np.ndarray: The real pattern codes.
+        """
+        held_while_computing.append(slot.held)
+        return real_pattern_codes(guesses, targets)
+
+    monkeypatch.setattr(solver, "pattern_codes", recording_pattern_codes)
+
+    ranking = solver.rank_by_entropy([encode("crane")], {encode("crane"), encode("slate")})
+
+    assert len(ranking) == 1
+    assert held_while_computing == [True]
+    assert slot.held is False
+
+
+def test_ranking_slots_follow_the_usable_cpus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One slot per CPU in the affinity mask, else per CPU, and never zero."""
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {0, 1, 2}, raising=False)
+    assert solver.ranking_slots() == 3
+
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    assert solver.ranking_slots() == 1
