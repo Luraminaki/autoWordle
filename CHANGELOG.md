@@ -127,6 +127,76 @@
     error handling were split into smaller functions for the limits, with
     no change in behaviour; unused status constants were dropped. pylint
     leaves line length to ruff.
+  - **Frontend fixes** (found playing the real app in a browser):
+    - Pressing Enter after clicking a button (Reset, New Game, the layout
+      toggle, "?") also clicked it again: a guess typed after a Reset reset
+      the game a second time. Enter now always submits the guess on the
+      game screen (Space still activates a focused button), and on-screen
+      keys no longer keep the focus.
+    - Letters typed while the "How to play" guide was open landed on the
+      board; the guide now keeps the keyboard (Tab stays inside it) and
+      gives the focus back when closed.
+    - An Enter pressed while a guess was flipping was lost; it's now sent
+      right after it.
+    - In Solve, Enter on a pattern tile changed its color instead of
+      submitting the guess.
+    - A game that no longer exists on the server (expired, or ended in
+      another tab) left every guess shaking forever; you're now told and
+      sent back to the setup screen. A game also played in another tab is
+      reloaded as the server has it instead of drifting out of step.
+    - Error messages are now always sentences: a server error, an
+      unreachable server, a timeout, too many requests or a cut-off answer
+      no longer show "HTTP 500", "Failed to fetch" or raw parser errors, and
+      invalid fields are named ("Max tries must be between 1 and 50").
+    - Assisted: the hints could stop narrowing for good when loading them
+      failed once, or when the page was reloaded at the wrong moment; a
+      failed load is now retried and reported in the panel, and the hints
+      catch up on the next guess or after a reload. After a reload the
+      panel shows the current hints instead of an empty box.
+    - Typing during a slow start of an Assisted game could be wiped out
+      when the opening hints arrived.
+    - After a Reset, a loss banner from before the reset could appear on
+      the new game. When the answer can't be fetched at the end of a lost
+      game, the banner now says why.
+    - "Build solver data" never showed that it was done, kept reporting its
+      progress after you picked another language or length (and even during
+      a game), and showed "~0s left" before starting. Losing the server
+      during a build or on page load left the setup screen stuck with a
+      misleading message: it now says what happened and offers "Try again".
+    - The setup screen only offered the configured default lengths: it now
+      offers every length (4 to 8) the language's word list has, Play
+      starting at once and Solve/Assisted offering to build their data.
+    - A Max tries of 0 silently became 6, and over 50 showed an unclear
+      server message; both are now refused with the allowed range.
+    - The header's version and game count stayed empty when the page opened
+      straight into a game.
+    - A corrupt saved session broke the page's start; only the session ID
+      is stored now (older entries are converted). Pressing Enter twice in
+      the Resume field resumed the game twice.
+    - Phones: the page was wider than the screen (320 to 375 px) and
+      8-letter boards overflowed; tiles now size to the word length. The
+      Solve hints got the same card look as Assisted's.
+    - Accessibility: darker tile, key and button colors so letters stay
+      readable (light theme yellow and green were 2.1:1 and 2.8:1), larger
+      key letters, no animations under "reduce motion", tiles announced by
+      screen readers, a labelled "?" button, and longer-lasting long
+      messages.
+    - The hints panel's "Information gained so far" was in fact the
+      uncertainty left (log2 of the candidates): it's now labelled so, and
+      the guide explains when "Best next guess" comes from the whole
+      dictionary, what "×N" means, and that elimination suggestions aren't
+      all candidates. The guide pointed to a "Resume a session" heading
+      that didn't exist; it does now.
+    - The server log spelled a refused Solve guess as letter codes.
+  - **API** (with these fixes): `/get_app_sources` lists each language's
+    `word_lengths`, `/submit_guess` answers the session's `current_tries`,
+    and a Play game at a length not loaded at startup loads it instead of
+    answering `UNAVAILABLE_LANGUAGE_LENGTH`.
+  - **Frontend code**: the stylesheet is split by screen
+    (`frontend/css/base.css`, `setup.css`, `game.css`, `solve.css`,
+    `hints.css`, `modal.css`), with one light/dark palette (`light-dark()`),
+    and the game screen's guess flow was split up (ESLint's complexity
+    exception is gone).
 - 0.3.1: Backend hardening and frontend polish.
   Every API route is now rate-limited per client IP (`DEFAULT_RATE_LIMIT_PER_MINUTE`,
   default 60/min), with a stricter dedicated limit on `POST /precompute`

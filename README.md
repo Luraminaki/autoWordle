@@ -143,8 +143,9 @@ Server-Sent Events (`GET /precompute_progress`). `app/precompute_store.py`
 never built twice, one build runs at a time, and the others queue behind it.
 Once built, the data is picked up without a restart.
 
-`GAME_MODE_PLAY` only needs the plain word list; `GAME_MODE_SOLVE` and
-`GAME_MODE_ASSISTED` need the solver data for the language/word length picked.
+Play (`GAME_MODE_PLAY`) only needs the plain word list; Solve and Assisted
+(`GAME_MODE_SOLVE`, `GAME_MODE_ASSISTED`) need the solver data for the
+language/word length picked.
 
 The previous design is still available behind the `use_compendium` config
 key (default `false`): every `(guess, word)` pattern is precomputed into a
@@ -197,13 +198,13 @@ served at `/docs`.
 |---|---|---|---|
 | `/version` | GET | - | Report the running app version |
 | `/get_active_games` | GET | - | Garbage-collect expired sessions, report the active count |
-| `/get_app_sources` | GET | - | Report the languages, their word lengths and which have solver data, and the game modes |
-| `/create_game_session` | POST | any | Start a session: `lang`, `word_length`, optional `max_tries` (default `6`, at most `50`) and `game_mode` (default `GAME_MODE_PLAY`) |
+| `/get_app_sources` | GET | - | Report the languages, the word lengths each list has words of within `min_word_length`..`max_word_length` (`word_lengths`), the loaded ones and which have solver data (`pre_computed`), and the game modes |
+| `/create_game_session` | POST | any | Start a session: `lang`, `word_length`, optional `max_tries` (default `6`, at most `50`) and `game_mode` (default `GAME_MODE_PLAY`). Play works at any length of `word_lengths` (one not loaded yet is loaded on first use) |
 | `/reset_game_session` | POST | any | Restart a session (`session_uuid`, optional `game_mode`/`max_tries`, same defaults); same mode check as creation |
 | `/delete_game_session` | POST | any | Delete a session (succeeds even if it doesn't exist) |
 | `/get_game_session_stats` | POST | any | Report a session's mode/tries/guesses/patterns |
 | `/get_word_to_guess` | POST | any | Reveal the hidden word - a deliberate debug cheat, in every mode |
-| `/submit_guess` | POST | Play, Assisted | Submit a guess (`word`), get back its emoji pattern |
+| `/submit_guess` | POST | Play, Assisted | Submit a guess (`word`), get back its emoji pattern and the session's `current_tries` (counting it: a client expecting another count knows another tab played) |
 | `/get_initial_hints` | POST | Assisted | Solver hints before the first guess (`guess_stats` is `null` in other modes) |
 | `/get_guess_stats` | POST | Solve, Assisted | Narrow the pool with a guess and its pattern (`word`, `pattern`), get solver statistics (`null` in Play mode, or when no candidate matches - the session is then left unchanged) |
 | `/precompute` | POST | - | Build (or join the build of) the solver data for `lang`/`word_length` |
@@ -258,36 +259,46 @@ Once the app is running (see [INSTALL.md](INSTALL.md#running-the-app)), open
 the backend serves the frontend directly, nothing else to start or build.
 
 **Setup screen**: pick a language, word length, game mode, and max tries
-(1 to 50), then Start. The word lengths offered, per language, are those of
-`default_word_lengths` from `config.json` its word list has words of, plus
-any length whose solver data was found at startup: to offer 6-letter English
-games, add `6` to `default_word_lengths` (`wordle.txt`, which only has
-5-letter words, simply won't offer it), or build `en`/6 with the CLI in
-[INSTALL.md](INSTALL.md#building-solver-data) and restart.
+(a whole number from 1 to 50; anything else is refused with that range),
+then Start. Languages are listed alphabetically; each offers every word
+length its word list has words of within `min_word_length`..`max_word_length`
+(4 to 8 by default). If the server can't be reached or refuses the request
+(too many requests), the screen says why and Start stays disabled until the
+"Try again" button loads the languages.
 
 ![Setup screen](screenshots/setup.png)
 
-- `GAME_MODE_PLAY`: the classic game - guess the hidden word within the
-  allotted tries.
-- `GAME_MODE_ASSISTED`: same as Play, plus a live solver-hints panel
-  (candidates remaining, best next guess, elimination suggestions), shown
-  from the start of the game and updated after every guess.
+- **Play**: the classic game - guess the hidden word within the allotted
+  tries. Works at any offered length.
+- **Assisted**: same as Play, plus a live solver-hints panel (candidates
+  remaining, uncertainty left, best next guess, letters still possible,
+  elimination suggestions), shown from the start of the game, updated after
+  every guess, and shown again after a reload.
 
   ![Assisted mode's solver-hints panel](screenshots/assisted-mode.png)
 
-- `GAME_MODE_SOLVE`: for solving an *external* puzzle (paper, another site,
-  a friend) rather than one this app generated - enter a guess and manually
-  set the pattern it produced, and the solver narrows the candidate pool
-  down for you from there. A pattern no candidate matches (a typo) is
-  refused and the session stays as it was, so you can correct it.
+- **Solve**: for solving an *external* puzzle (paper, another site, a
+  friend) rather than one this app generated - enter a guess, set the
+  pattern it produced by clicking each tile (or Space on it), then Submit
+  (or Enter), and the solver narrows the candidate pool down for you from
+  there. A pattern no candidate matches (a typo) is refused and the session
+  stays as it was, so you can correct it.
 
 Solve/Assisted need the solver data described in [THE SOLVER](#the-solver).
 If it isn't built yet for the language/word length picked, the setup screen
-offers a "Build solver data" button with a live progress bar; Start unlocks
-when it's done (a few seconds).
+offers a "Build solver data" button with a live progress bar; when it's done
+(a few seconds), a line confirms it and Start unlocks. Picking another
+language/length/mode stops showing that build (it still finishes on the
+server: pick it again and press the button to follow it).
+
+**Typing**: on the game screen, letters, Backspace and Enter always play -
+Enter submits the guess even when a button (Reset, the layout toggle, "?")
+has the focus; Space activates a focused button. You can type the next
+guess while the previous one flips: an Enter pressed meanwhile is sent right
+after it. While the "How to play" guide is open, typing goes nowhere.
 
 The **"?"** button in the header opens a "How to play" guide: what each mode
-does and what every field of the Assisted hints panel means.
+does and what every field of the hints panel means (Escape closes it).
 
 **Sessions** persist across page reloads via the browser's `localStorage`,
 and are resumed automatically. If the browser doesn't keep that (e.g.
@@ -296,7 +307,10 @@ button - paste it into the "Resume a session" box on the setup screen to
 pick up where you left off, as long as the session itself still exists on
 the server: it expires after `SESSION_TTL_SECONDS` of inactivity (30 minutes
 in the shipped `config.json`), can be evicted by newer sessions once
-`MAX_SESSIONS` is reached, and on Render doesn't survive a restart.
+`MAX_SESSIONS` is reached, and on Render doesn't survive a restart. A game
+the server no longer has (expired, or ended with New Game in another tab)
+sends you back to the setup screen with a message; a game also played in
+another tab is reloaded where the server has it.
 
 The on-screen keyboard (Play/Assisted) can be toggled between QWERTY and
 AZERTY layouts - purely cosmetic rearrangement of the clickable keys;

@@ -206,7 +206,7 @@ error instead of being silently ignored. The version number is deliberately
 | `SESSION_TTL_SECONDS` | integer (> 0) | **Required** | Inactivity timeout, in seconds, after which a session is garbage-collected (`1800`, 30 min, in the shipped config). |
 | `DEFAULT_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `60`) | Per-client request budget for the API as a whole (see [ARCHITECTURE](README.md#architecture)). |
 | `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `5`) | Stricter per-client budget for `POST /precompute`. |
-| `default_word_lengths` | list of integers | Optional (default `[5]`) | Word length(s) every language is always loaded for at startup (Play mode works right away), on top of any length that already has solver data; the setup screen offers these. Each must be within `min_word_length`..`max_word_length`. A word list with no word of a length isn't loaded (nor offered) for it, which is logged at startup (`wordle.txt` only has 5-letter words). |
+| `default_word_lengths` | list of integers | Optional (default `[5]`) | Word length(s) every language is loaded for at startup, on top of any length that already has solver data. Each must be within `min_word_length`..`max_word_length`. A word list with no word of a length isn't loaded for it, which is logged at startup (`wordle.txt` only has 5-letter words). The setup screen offers more than these: every length within `min_word_length`..`max_word_length` the language's list has words of; a Play game at a length not loaded yet loads it on first use (tens of milliseconds). |
 | `min_word_length` | integer | Optional (default `4`) | Shortest word length the API accepts (sessions, `/precompute`, `/precompute_progress`); anything outside the range gets `WORD_LENGTH_OUT_OF_RANGE`. |
 | `max_word_length` | integer (at most `19`) | Optional (default `8`) | Longest word length the API accepts. Must not be lower than `min_word_length`. The solver's cost grows fast with the length. |
 | `use_compendium` | boolean | Optional (default `false`) | `false`: the solver computes patterns and entropy on the fly with numpy, and "Build solver data" only writes `<list>_<N>_info.csv`. `true`: the previous design (`autoWordle/legacy/`) - a per-list `<list>_<N>_compendium.sqlite` pattern cache is built alongside it (about 100 MB to over 1 GB, minutes for the large dictionaries) and candidates are looked up there. |
@@ -262,9 +262,8 @@ python -c "from autoWordle.modules import helpers; helpers.LangLauncher('data/<f
 
 This writes `data/<file>_<N>_info.csv` (and nothing else: the compendium is
 only built with `use_compendium` enabled, by the app). A running app uses it
-from the next request for that language/length, no restart needed; but the
-setup screen only lists a new length (one not in `default_word_lengths`) for
-that language after a restart.
+from the next request for that language/length, no restart needed (the setup
+screen already offers every length the list has words of).
 
 ## Running the tests
 
@@ -290,18 +289,25 @@ pytest -m e2e           # only the end-to-end tests
 - **Python tests** (`tests/test_*.py`).
 - **Frontend unit tests** (`tests/js/*.test.mjs`, `node:test`): the frontend's
   modules (statics, api with a stubbed `fetch`, storage, keyboard, board,
-  hints, precompute) run in Node against a minimal fake DOM
+  hints, the Assisted hints catch-up, session error handling, toast,
+  precompute) run in Node against a minimal fake DOM
   (`tests/js/support/fake_dom.mjs`). `tests/test_frontend_unit.py` runs them
   through `node --test`, so `pytest` covers them; it's skipped when `node`
   isn't on `PATH`. Run them alone with `npm test` (no `npm ci` needed). They
   live in `tests/js/`, not `frontend/`, which the server publishes as is.
 - **End-to-end tests** (`tests/e2e/`, marked `e2e`): start the real server
   (`uvicorn` on the app factory, in a subprocess, on a throwaway app root
-  holding the mini list, with raised rate limits) and play it in headless
-  Chromium: setup screen, a win, a loss, a refused word, a reload that
-  resumes the game, feedback colors on a repeated letter. Each game's answer
-  is read from `/get_word_to_guess`; waits are on the page's state (the
-  tries badge, finished CSS animations), never on fixed delays. Add
+  holding the mini list and three small ones beside it, the mini and `pair`
+  lists with solver data, with raised rate limits) and play it in headless
+  Chromium: setup screen (lengths offered, Max tries, building solver data,
+  a refused first load), a win, a loss, a refused word, a reload that
+  resumes the game, feedback colors on a repeated letter, typing (Enter with
+  a button focused, the help modal, Enter during a flip), sessions deleted
+  or played in another tab, stored sessions, Assisted hints across a lost
+  call or a reload, Solve's pattern tiles, and phone widths (320 and 375 px).
+  Each game's answer is read from `/get_word_to_guess`; failures are staged
+  by intercepting requests (`page.route`); waits are on the page's state
+  (the tries badge, finished CSS animations), never on fixed delays. Add
   `--headed` to watch them, `--tracing retain-on-failure` to keep a trace
   of a failure in `test-results/`.
 
