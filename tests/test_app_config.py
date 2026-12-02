@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.app.schemas.AppConfig` validation."""
 
-import json
 import pathlib
+import shutil
 
 import pytest
 from pydantic import ValidationError
 
-from autoWordle.app import schemas
+from autoWordle.app import paths, schemas
 
 #: The repository's own `config.json`, which must keep validating.
 REPO_CONFIG = pathlib.Path(__file__).parents[1] / "config.json"
@@ -67,9 +67,15 @@ def test_allows_is_inclusive() -> None:
     assert [conf.allows(length) for length in (3, 4, 8, 9)] == [False, True, True, False]
 
 
-def test_repository_config_validates() -> None:
-    """The shipped `config.json` uses only known keys, with the owner's limits."""
-    conf = schemas.AppConfig.model_validate(json.loads(REPO_CONFIG.read_text(encoding="utf-8")))
+def test_repository_config_validates(tmp_path: pathlib.Path) -> None:
+    """The shipped `config.json` uses only known keys, with the owner's limits.
+
+    It trusts no proxy header (safe on a LAN): Render sets one in its environment.
+    """
+    _ = shutil.copy(REPO_CONFIG, tmp_path / paths.CONFIG_FILE)
+
+    conf = schemas.load_config(tmp_path)
 
     assert conf.max_sessions == 200
-    assert conf.client_ip_header == "CF-Connecting-IP"
+    assert conf.client_ip_header is None
+    assert conf.max_concurrent_rankings is None

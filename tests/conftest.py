@@ -6,6 +6,7 @@ every app is built on its test's `tmp_path`, from any working directory.
 """
 
 import logging
+import os
 import random
 import time
 from typing import TYPE_CHECKING
@@ -14,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from autoWordle import main
-from autoWordle.app import logging_utils, sources
+from autoWordle.app import logging_utils, paths, sources
 from autoWordle.webapp import app_state, precompute_views
 from tests.support import RANDOM_SEED, FakeClock, write_app_root
 
@@ -25,6 +26,18 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
     from autoWordle.app import schemas
+
+
+@pytest.fixture(autouse=True)
+def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide the developer's own `AUTOWORDLE_*` variables: tests set the ones they need.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Restores them afterwards.
+    """
+    for name in list(os.environ):
+        if name.upper().startswith(paths.ENV_PREFIX):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)

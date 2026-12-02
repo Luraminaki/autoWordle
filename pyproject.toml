@@ -18,6 +18,7 @@ dependencies = [
     "fastapi>=0.163,<1",
     "numpy>=2.5,<3",
     "pydantic>=2.14,<3",
+    "pydantic-settings>=2.16.3,<3",
     "unidecode>=1.4,<2",
     # The start command runs uvicorn directly: declared, not left to another package.
     "uvicorn[standard]>=0.54,<1",
@@ -82,7 +83,7 @@ ignore = [
 [tool.ruff.lint.flake8-type-checking]
 quote-annotations = true
 strict = true
-runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+runtime-evaluated-base-classes = ["pydantic.BaseModel", "pydantic_settings.BaseSettings"]
 
 [tool.ruff.lint.per-file-ignores]
 # Expected values in assertions are literals by nature.

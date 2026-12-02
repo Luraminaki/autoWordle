@@ -38,8 +38,7 @@ def _configure_logging(app_root: "pathlib.Path") -> None:
     Args:
         app_root (pathlib.Path): Directory holding `config.json`.
     """
-    conf = schemas.AppConfig.model_validate(paths.load_json_config(app_root / paths.CONFIG_FILE))
-    logging_utils.configure_logging(level=conf.logging_level)
+    logging_utils.configure_logging(level=schemas.load_config(app_root).logging_level)
 
 
 async def _internal_error(request: "Request", exc: Exception) -> JSONResponse:

@@ -15,6 +15,7 @@ Requires **Python 3.12+** (`pip` refuses to install it on 3.11 or older).
   - [Running the app](#running-the-app)
   - [Deploying on Render](#deploying-on-render)
   - [config.json reference](#configjson-reference)
+    - [Overriding settings](#overriding-settings)
   - [Building solver data](#building-solver-data)
   - [Running the tests](#running-the-tests)
 
@@ -119,10 +120,10 @@ keeps its own rate-limit counters (so the effective limit becomes the
 configured one times the worker count). Sessions and build jobs are stored
 in SQLite, so several workers would still share them correctly.
 
-If the server is reachable by anyone and is **not** behind Cloudflare, set
-`client_ip_header` to `null` in `config.json` (see the
-[reference](#configjson-reference)): with the shipped value, a client could
-send its own `CF-Connecting-IP` header and pick its own rate-limit key.
+Rate limits key on the TCP peer address: the shipped `config.json` trusts no
+proxy header (`client_ip_header` is `null`), which is the safe choice
+anywhere but behind a proxy that sets the header itself (see
+[Deploying on Render](#deploying-on-render)).
 
 The app reads `config.json` and the `data/` folder relative to the current
 working directory by default - run it from the repository root. To run it
@@ -167,18 +168,29 @@ screen and starts a new game), and so is the solver data: the first Solve/Assist
 language/word length after a restart shows "Build solver data" again - a few
 seconds. Locally, all of it persists (see [Running the app](#running-the-app)).
 
+**Before deploying**, add this environment variable in the service's
+**Environment** tab:
+
+| Key | Value |
+| --- | --- |
+| `AUTOWORDLE_CLIENT_IP_HEADER` | `CF-Connecting-IP` |
+
 Render puts Cloudflare in front of every web service. Cloudflare sets the
 `CF-Connecting-IP` header to the real client address (and rejects requests
-that try to send their own), which is why `client_ip_header` defaults to it:
-rate limits apply per visitor instead of to Render's proxy address shared by
-everyone. Keep that value on Render; set it to `null` anywhere else.
+that try to send their own), so with this variable rate limits apply per
+visitor. Without it nothing breaks, but every visitor shares one rate-limit
+budget (Render's proxy address). Don't set it anywhere else: a client could
+send its own header and pick its own rate-limit key. Set
+`AUTOWORDLE_MAX_CONCURRENT_RANKINGS` there too if the instance has fewer CPUs
+than its container reports (see [Overriding settings](#overriding-settings)).
 
 **Logs**: read them in Render's log stream (the console output). The
 `autoWordle.<pid>.log` files are written too, but on the ephemeral disk.
 
 ## config.json reference
 
-Validated by `autoWordle/app/schemas.py`'s `AppConfig` at startup: a missing
+Validated by `autoWordle/app/schemas.py`'s `AppConfig` at startup, after
+the overrides below are applied: a missing
 required key, a wrong type, an invalid value **or an unknown key** (e.g. a
 typo, or the removed `compute_best_opening`) stops the app with a validation
 error instead of being silently ignored. The version number is deliberately
@@ -190,7 +202,7 @@ error instead of being silently ignored. The version number is deliberately
 | `service_id` | string | **Required** | Arbitrary identifier for this deployment/instance. Not read anywhere else in the app yet - reserved for future use (e.g. distinguishing instances in logs/metrics). |
 | `logging_level` | string | **Required** | Root logging level: `"DEBUG"`, `"INFO"`, `"WARNING"`, `"ERROR"`, or `"CRITICAL"` - anything else is refused. |
 | `data_folder` | string | **Required** | Path, relative to the app root, where word lists (`*.txt`, one per language) and generated solver/session data live, e.g. `"data/"`. |
-| `MAX_SESSIONS` | integer (> 0) | **Required** | Maximum number of stored game sessions (`200` in the shipped config). When full, creating a session evicts the least recently active one. |
+| `MAX_SESSIONS` (any case) | integer (> 0) | **Required** | Maximum number of stored game sessions (`200` in the shipped config). When full, creating a session evicts the least recently active one. |
 | `SESSION_TTL_SECONDS` | integer (> 0) | **Required** | Inactivity timeout, in seconds, after which a session is garbage-collected (`1800`, 30 min, in the shipped config). |
 | `DEFAULT_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `60`) | Per-client request budget for the API as a whole (see [ARCHITECTURE](README.md#architecture)). |
 | `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `5`) | Stricter per-client budget for `POST /precompute`. |
@@ -198,9 +210,34 @@ error instead of being silently ignored. The version number is deliberately
 | `min_word_length` | integer | Optional (default `4`) | Shortest word length the API accepts (sessions, `/precompute`, `/precompute_progress`); anything outside the range gets `WORD_LENGTH_OUT_OF_RANGE`. |
 | `max_word_length` | integer (at most `19`) | Optional (default `8`) | Longest word length the API accepts. Must not be lower than `min_word_length`. The solver's cost grows fast with the length. |
 | `use_compendium` | boolean | Optional (default `false`) | `false`: the solver computes patterns and entropy on the fly with numpy, and "Build solver data" only writes `<list>_<N>_info.csv`. `true`: the previous design (`autoWordle/legacy/`) - a per-list `<list>_<N>_compendium.sqlite` pattern cache is built alongside it (about 100 MB to over 1 GB, minutes for the large dictionaries) and candidates are looked up there. |
-| `client_ip_header` | string or `null` | Optional (default `"CF-Connecting-IP"`) | Request header holding the real client address, for rate limiting. Only safe behind a proxy that sets it itself (Cloudflare, so Render); must be `null` anywhere else, or clients choose their own rate-limit key. `null` (or a request without the header, or whose header isn't an IP address) uses the TCP peer address. |
+| `client_ip_header` | string or `null` | Optional (default `null`) | Request header holding the real client address, for rate limiting. Only safe behind a proxy that sets it itself (Cloudflare, so Render: `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP`); must stay `null` anywhere else, or clients choose their own rate-limit key. `null` (or a request without the header, or whose header isn't an IP address) uses the TCP peer address. |
+| `max_concurrent_rankings` | integer (> 0) or `null` | Optional (default `null`) | Most solver rankings running at once (each takes about 10-15 MB); others wait their turn. `null`: one per CPU the process may use, which a container can overstate (it may report the host's CPUs). |
 
 The shipped `config.json` sets every key explicitly, with the defaults above.
+
+### Overriding settings
+
+Every key can be overridden without editing `config.json`, by an environment
+variable or a line in a `.env` file: the key, upper-cased (any case works),
+prefixed with `AUTOWORDLE_` - e.g. `AUTOWORDLE_MAX_SESSIONS=300`. Priority,
+highest first:
+
+1. real environment variables (Render's Environment tab, the shell),
+2. `.env` in the app root (next to `config.json`; optional, git-ignored),
+3. `config.json`,
+4. the code defaults in the table above.
+
+Values are text: `null` means `null` (`AUTOWORDLE_CLIENT_IP_HEADER=null`),
+and a list is JSON (`AUTOWORDLE_DEFAULT_WORD_LENGTHS=[5,6]`). An invalid
+value stops startup with a validation error naming the setting, as in
+`config.json`. A `.env` line starting with `AUTOWORDLE_` but naming no
+setting (a typo) is refused too; other variables are ignored.
+`AUTOWORDLE_APP_ROOT` is not a setting: it says where `config.json` and
+`.env` are, so it only works in the environment (in `.env` it's ignored with
+a warning).
+
+[`.env.example`](.env.example) lists every setting with its meaning: copy it
+to `.env` and uncomment what you change.
 
 ## Building solver data
 

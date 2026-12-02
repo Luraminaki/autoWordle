@@ -25,6 +25,7 @@ from autoWordle.app import (
     session_store,
     sources,
 )
+from autoWordle.modules import solver
 
 if TYPE_CHECKING:
     import pathlib
@@ -129,6 +130,7 @@ def build_state(app_root: "pathlib.Path") -> AppState:
     """
     app_sources = sources.init_app_sources(app_root=app_root)
     config = app_sources.config
+    solver.limit_concurrent_rankings(config.max_concurrent_rankings)
     data_folder = app_root / config.data_folder
     return AppState(
         app_sources=app_sources,

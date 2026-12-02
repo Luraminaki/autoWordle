@@ -30,8 +30,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: Methods a library calls by name: ``ast.NodeTransformer.visit`` dispatches each name node to
-#: ``visit_Name`` (the duplication test's renamer).
-FRAMEWORK_HOOKS = {"visit_Name"}
+#: ``visit_Name`` (the duplication test's renamer), and pydantic-settings asks a settings
+#: class for its sources through ``settings_customise_sources``.
+FRAMEWORK_HOOKS = {"visit_Name", "settings_customise_sources"}
 #: Decorators registering a function a framework calls: FastAPI routes (``@route.get``,
 #: ``@route.post``) are called per request, pydantic validators (``@field_validator``,
 #: ``@model_validator``) on validation.
@@ -403,13 +404,13 @@ def test_planted_dead_code_is_found() -> None:
     assert unreferenced({"m.py": product}) == [
         "m.py:5 dead",
         "m.py:7 hinted",
-        "m.py:13 documented",
-        "m.py:15 only_in_docstring",
-        "m.py:16 recursive",
-        "m.py:18 Parser",
-        "m.py:28 not_registered",
+        "m.py:14 documented",
+        "m.py:16 only_in_docstring",
+        "m.py:17 recursive",
+        "m.py:19 Parser",
+        "m.py:29 not_registered",
         "m.py:11 unread",
-        "m.py:19 handle_endtag",
+        "m.py:20 handle_endtag",
         "m.py:2 UNUSED",
     ]
 

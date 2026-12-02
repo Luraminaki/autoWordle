@@ -342,7 +342,7 @@ def test_rank_by_entropy_computes_only_while_holding_a_ranking_slot(
 ) -> None:
     """Every pattern matrix of a ranking is computed inside the concurrency bound."""
     slot = _RecordingSlot()
-    monkeypatch.setattr(solver, "_RANKING_SLOTS", slot)
+    monkeypatch.setattr(solver.RANKING_SLOTS, "semaphore", slot)
     real_pattern_codes = solver.pattern_codes
     held_while_computing: list[bool] = []
 

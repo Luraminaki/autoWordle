@@ -16,6 +16,7 @@ in guess order while the target still has an unmatched copy of that letter.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import dataclasses
 import logging
 import os
 import threading
@@ -64,10 +65,36 @@ def ranking_slots() -> int:
     return max(1, os.cpu_count() or 1)
 
 
-# Bounds concurrent rankings: each one peaks at ~10-15 MB of numpy work arrays, and
-# FastAPI's pool runs up to 40 requests at once (~600 MB, over a 512 MB instance).
-# More rankings than CPUs would only share the same cores anyway.
-_RANKING_SLOTS = threading.BoundedSemaphore(ranking_slots())
+@dataclasses.dataclass
+class RankingSlots:
+    """How many rankings may run at once, and the semaphore enforcing it.
+
+    Bounds concurrent rankings: each one peaks at ~10-15 MB of numpy work arrays,
+    and FastAPI's pool runs up to 40 requests at once (~600 MB, over a 512 MB
+    instance). More rankings than CPUs would only share the same cores anyway.
+    """
+
+    count: int
+    semaphore: threading.BoundedSemaphore
+
+
+#: The bound every ranking runs under (see `limit_concurrent_rankings`).
+RANKING_SLOTS = RankingSlots(_cpu_slots := ranking_slots(), threading.BoundedSemaphore(_cpu_slots))
+
+
+def limit_concurrent_rankings(count: int | None) -> None:
+    """Let at most `count` rankings run at once (at startup, before any runs).
+
+    A ranking already running keeps the semaphore it took: the `with` statement
+    in `rank_by_entropy` holds that one, not the attribute.
+
+    Args:
+        count (int | None): The cap, or `None` for one per usable CPU (`ranking_slots`).
+    """
+    slots = count if count is not None else ranking_slots()
+    RANKING_SLOTS.count = slots
+    RANKING_SLOTS.semaphore = threading.BoundedSemaphore(slots)
+    logger.info("Up to %d solver ranking(s) at once", slots)
 
 
 class ProgressReporter:
@@ -275,7 +302,7 @@ def rank_by_entropy(
 ) -> "WordsInformation":
     """Rank `guesses` by expected information gain against the `targets` pool.
 
-    At most one ranking per CPU runs at a time (see `_RANKING_SLOTS`); others wait.
+    At most `RANKING_SLOTS.count` rankings run at a time; others wait.
 
     Args:
         guesses (Sequence[Tord]): Candidate guesses to rank.
@@ -294,7 +321,7 @@ def rank_by_entropy(
     if not guesses or not targets:
         return []
 
-    with _RANKING_SLOTS:
+    with RANKING_SLOTS.semaphore:
         targets_arr = encode_words(targets)
         guesses_arr = encode_words(guesses)
         chunk = max(1, _CHUNK_PAIRS // len(targets_arr))

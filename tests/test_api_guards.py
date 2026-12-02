@@ -43,6 +43,8 @@ SHORT_PATTERN = "🟩🟩🟩🟩"
 CLIENT_A = "203.0.113.1"
 #: Another client address.
 CLIENT_B = "203.0.113.2"
+#: The client address header Cloudflare (so Render) sets, as a deploy configures it.
+PROXY_HEADER = "CF-Connecting-IP"
 #: A client-controlled forwarding header the rate limiter must never trust.
 FORWARDED_FOR_HEADER = "X-Forwarded-For"
 #: A proxy header value that isn't an IP address (a client sending its own header).
@@ -68,18 +70,18 @@ def _limit_to_one_request(state: app_state.AppState, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(state, "default_rate_limiter", limiter)
 
 
-def _proxy_header(state: app_state.AppState) -> str:
-    """Name the proxy-set client address header the started app trusts (its config default).
+def _trust_proxy_header(state: app_state.AppState, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Configure the started app as deployed behind Cloudflare: trust `PROXY_HEADER`.
 
     Args:
         state (app_state.AppState): The started app's state.
+        monkeypatch (pytest.MonkeyPatch): Undoes the change after the test.
 
     Returns:
-        str: The header name.
+        str: The trusted header's name.
     """
-    header = state.app_sources.config.client_ip_header
-    assert header is not None
-    return header
+    monkeypatch.setattr(state.app_sources.config, "client_ip_header", PROXY_HEADER)
+    return PROXY_HEADER
 
 
 def test_create_refuses_an_out_of_range_word_length(client: TestClient) -> None:
@@ -283,7 +285,7 @@ def test_rate_limit_keys_on_the_proxy_client_header(
 ) -> None:
     """Behind the proxy, two clients have separate budgets; a forged X-Forwarded-For has none."""
     _limit_to_one_request(state, monkeypatch)
-    proxy_header = _proxy_header(state)
+    proxy_header = _trust_proxy_header(state, monkeypatch)
 
     first = client.get(VERSION_URL, headers={proxy_header: CLIENT_A})
     other_client = client.get(VERSION_URL, headers={proxy_header: CLIENT_B})
@@ -299,7 +301,7 @@ def test_rate_limit_ignores_a_proxy_header_that_is_not_an_address(
 ) -> None:
     """Values that aren't IP addresses can't each open a budget: they share the peer's."""
     _limit_to_one_request(state, monkeypatch)
-    proxy_header = _proxy_header(state)
+    proxy_header = _trust_proxy_header(state, monkeypatch)
 
     first = client.get(VERSION_URL, headers={proxy_header: NOT_AN_ADDRESS})
     second = client.get(VERSION_URL, headers={proxy_header: NOT_AN_ADDRESS * 2})
@@ -307,14 +309,15 @@ def test_rate_limit_ignores_a_proxy_header_that_is_not_an_address(
     assert [first.status_code, second.status_code] == [200, 429]
 
 
-def test_rate_limit_falls_back_to_the_peer_without_the_header(
-    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("header", [FORWARDED_FOR_HEADER, PROXY_HEADER])
+def test_rate_limit_falls_back_to_the_peer_without_a_trusted_header(
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch, header: str
 ) -> None:
-    """Without the proxy header, every forged X-Forwarded-For shares the peer's budget."""
+    """No header is trusted by default: forged addresses, even in `PROXY_HEADER`, share a budget."""
     _limit_to_one_request(state, monkeypatch)
 
-    first = client.get(VERSION_URL, headers={FORWARDED_FOR_HEADER: CLIENT_A})
-    second = client.get(VERSION_URL, headers={FORWARDED_FOR_HEADER: CLIENT_B})
+    first = client.get(VERSION_URL, headers={header: CLIENT_A})
+    second = client.get(VERSION_URL, headers={header: CLIENT_B})
 
     assert [first.status_code, second.status_code] == [200, 429]
 

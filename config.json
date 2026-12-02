@@ -10,5 +10,6 @@
     "min_word_length": 4,
     "max_word_length": 8,
     "use_compendium": false,
-    "client_ip_header": "CF-Connecting-IP"
+    "client_ip_header": null,
+    "max_concurrent_rankings": null
 }

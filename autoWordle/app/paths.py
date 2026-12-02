@@ -10,10 +10,16 @@ import json
 import os
 import pathlib
 
-APP_ROOT_ENV_VAR = "AUTOWORDLE_APP_ROOT"
+#: Prefix of every environment variable the app reads (see `schemas.AppConfig`).
+ENV_PREFIX = "AUTOWORDLE_"
+#: Where the app root is, when not the working directory. Not a config key: it says
+#: where the config is, so neither `config.json` nor `.env` can set it.
+APP_ROOT_ENV_VAR = f"{ENV_PREFIX}APP_ROOT"
 
 #: The application's settings file, at the root of the app directory.
 CONFIG_FILE = "config.json"
+#: Optional overrides of `CONFIG_FILE`, as `AUTOWORDLE_<KEY>=value` lines, next to it.
+DOTENV_FILE = ".env"
 
 # Matches `pyproject.toml`'s `[project] name` - the installed distribution's
 # metadata is the single source of truth for the running version (see

@@ -40,7 +40,8 @@
       It's now 200, and a full store evicts the least recently active
       session instead of refusing new ones.
     - On Render every visitor shared one rate-limit budget (Render's proxy
-      address); limits are now per visitor (see `client_ip_header` below).
+      address); limits are now per visitor once Render's environment sets
+      `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP` (see `client_ip_header` below).
       Only a header holding an IP address is used, and the limiter tracks at
       most 10,000 visitors at once, so forged headers can't exhaust memory.
       Rate-limit windows no longer jump with the system clock.
@@ -96,8 +97,13 @@
     debug cheat). `/docs` shows the real version. See [API](README.md#api).
   - **Config** (see [config.json reference](INSTALL.md#configjson-reference)):
     new `min_word_length`/`max_word_length` (default 4-8),
-    `client_ip_header` (default `"CF-Connecting-IP"`; set it to `null` when
-    not behind Cloudflare) and `use_compendium`. Unknown keys are now
+    `client_ip_header` (default and shipped `null`; on Render set
+    `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP`), `max_concurrent_rankings`
+    (default `null`: one per usable CPU) and `use_compendium`. Every key can
+    be overridden by an `AUTOWORDLE_<KEY>` environment variable or a `.env`
+    line next to `config.json` (environment > `.env` > `config.json` >
+    defaults; see `.env.example`), with the same validation. New runtime
+    dependency: `pydantic-settings`. Unknown keys are now
     rejected at startup (remove `compute_best_opening` from an old
     `config.json`), and so is an invalid `logging_level`.
   - **Deployment and tooling**: `uvicorn` is a declared dependency,

@@ -69,10 +69,11 @@ loads nothing.
   meter an exact global quota): `DEFAULT_RATE_LIMIT_PER_MINUTE` (default
   `60`) for the API as a whole, and a stricter
   `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` (default `5`) for `POST /precompute`.
-  The client is identified by the `client_ip_header` request header
-  (default `CF-Connecting-IP`, set by Cloudflare in front of Render), or by
-  the TCP peer address when that's `null` or the header is missing or not
-  an IP address - see [config.json reference](INSTALL.md#configjson-reference).
+  The client is identified by the TCP peer address, or by the
+  `client_ip_header` request header when one is configured (`null` in the
+  shipped `config.json`; Render sets `AUTOWORDLE_CLIENT_IP_HEADER=CF-Connecting-IP`,
+  the header Cloudflare in front of it fills in) and holds an IP address -
+  see [config.json reference](INSTALL.md#configjson-reference).
   At most 10,000 clients are tracked at once: past that, new ones are
   refused (429) until idle ones leave the window.
 
@@ -87,14 +88,14 @@ autoWordle/                  # the installable package
 │   ├── precompute_store.py  # SQLite-backed precompute job progress/queue/lock
 │   ├── rate_limiter.py      # in-memory sliding-window rate limiter
 │   ├── display.py           # pure display-formatting helpers (models companion)
-│   ├── schemas.py           # core Pydantic models (config, app sources, session state)
+│   ├── schemas.py           # core Pydantic models (settings and their sources, app sources, session state)
 │   ├── logging_utils.py     # logging setup (rotating file + console)
 │   └── paths.py             # app-root resolution (AUTOWORDLE_APP_ROOT), version lookup
 ├── webapp/                  # FastAPI web layer - with main.py, the only code importing fastapi
 │   ├── app_state.py         # shared state built at startup, injected into routes
 │   ├── api_views.py         # game routes (/api/app/...) and the rate-limit dependencies
 │   ├── precompute_views.py  # /precompute and its SSE progress stream
-│   └── api_schemas.py       # HTTP request/response contracts, error codes
+│   └── api_schemas.py       # HTTP request/response contracts
 ├── modules/                 # core game/solver engine - no FastAPI dependency
 │   ├── solver.py            # on-the-fly numpy solver: patterns, narrowing, entropy ranking
 │   ├── wordle.py            # per-session game/solver state
@@ -156,7 +157,11 @@ takes minutes for the large dictionaries.
 
 - `autoWordle/` - the package (see [ARCHITECTURE](#architecture))
 - `config.json` - the app's settings (see
-  [config.json reference](INSTALL.md#configjson-reference))
+  [config.json reference](INSTALL.md#configjson-reference)); each can be
+  overridden by an `AUTOWORDLE_<KEY>` environment variable or a line of an
+  optional, git-ignored `.env` next to it (see
+  [Overriding settings](INSTALL.md#overriding-settings))
+- `.env.example` - every setting as a commented `.env` line, to copy to `.env`
 - `data/` - the word lists (`wordle.txt`, `en.txt`, `fr.txt`; each `*.txt`
   is a language) and everything generated at runtime: solver data
   (`*_info.csv`, plus `*_compendium.sqlite` with `use_compendium`),

@@ -60,7 +60,7 @@ def init_app_sources(
         application configuration and sources.
     """
     app_root = app_root or paths.get_app_root()
-    conf = schemas.AppConfig.model_validate(paths.load_json_config(app_root / paths.CONFIG_FILE))
+    conf = schemas.load_config(app_root)
 
     data_folder = app_root / conf.data_folder
     # Plain word lists are ``*.txt``; a completed exhaustive precomputation for
