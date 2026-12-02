@@ -92,6 +92,15 @@ class CacheDB:
                         f'CREATE TABLE IF NOT EXISTS "{int(pattern)}" ('
                         + "guess INTEGER NOT NULL, word INTEGER NOT NULL)"
                     )
+            # Every pattern with a table, so a lookup tells "never occurred" (no table)
+            # from a real database failure without catching anything.
+            self.patterns: frozenset[int] = frozenset(
+                int(name)
+                for (name,) in self.db.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+                if name.isdecimal()
+            )
 
     def finish_build(self) -> None:
         """Downgrade a `build_mode=True` connection's exclusive lock back to normal sharing.
@@ -192,23 +201,22 @@ class CacheDB:
         Returns:
             list[int]: Packed target-word ints, empty if that pattern has no
             table (never occurred in the source pool) or none match `guess`.
-        """
-        try:
-            with self.lock:
-                return [
-                    row[0]
-                    for row in self.db.execute(
-                        f'SELECT word FROM "{int(pattern)}" WHERE guess = ?', (guess,)
-                    )
-                ]
 
-        except sqlite3.OperationalError:
+        Raises:
+            sqlite3.Error: If the database fails (locked, closed, damaged): an empty
+                answer would silently narrow a game's candidates to nothing.
+        """
+        if pattern not in self.patterns:
             logger.debug("No table for pattern %s (never occurred in the source pool)", pattern)
             return []
 
-        except sqlite3.Error:
-            logger.exception("Failed to SELECT entries for pattern %s and guess %s", pattern, guess)
-            return []
+        with self.lock:
+            return [
+                row[0]
+                for row in self.db.execute(
+                    f'SELECT word FROM "{int(pattern)}" WHERE guess = ?', (guess,)
+                )
+            ]
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""

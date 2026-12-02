@@ -95,6 +95,15 @@ def test_get_words_for_guess_missing_pattern_or_guess_returns_empty(
     assert cache.get_words_for_guess(PATTERN, UNKNOWN_GUESS) == []
 
 
+def test_get_words_for_guess_raises_a_database_failure(cache: compendium_cache.CacheDB) -> None:
+    """A failing lookup raises instead of answering "no match" (an empty narrowing)."""
+    assert cache.add_entries(PATTERN, guess=[GUESS_A], word=[10])
+    cache.close()
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        _ = cache.get_words_for_guess(PATTERN, GUESS_A)
+
+
 def test_add_entries_rejects_mismatched_lengths(cache: compendium_cache.CacheDB) -> None:
     """Misaligned or empty guess/word lists are refused."""
     assert cache.add_entries(PATTERN, guess=[GUESS_A, GUESS_B], word=[10]) is False

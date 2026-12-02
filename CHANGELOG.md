@@ -62,7 +62,8 @@
       (logged), and the setup screen only offers each language's own lengths.
     - With `use_compendium`, the compendium's database connections were
       never closed (the test suite failed with `ResourceWarning` on Python
-      3.13 and 3.14): they're now closed at shutdown.
+      3.13 and 3.14): they're now closed at shutdown. A failing compendium
+      lookup ("database is locked") no longer reads as "no candidate left".
     - Stopping the server while a build restarted by a progress stream was
       running could close the build queue's database under it: shutdown now
       waits for the build.
