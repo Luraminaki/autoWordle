@@ -101,6 +101,15 @@ def test_app_sources_lists_the_mini_list_without_solver_data(client: "TestClient
     }
 
 
+def test_create_answers_the_new_session_stats(client: "TestClient") -> None:
+    """The new session's stats come with its UUID: no second call is needed to show it."""
+    created = create_session(client, max_tries=RESET_TRIES)
+    stats = post_session(client, SESSION_STATS_URL, created["session_uuid"])["session_stats"]
+
+    assert created["session_stats"] == stats
+    assert (stats["max_tries"], stats["current_tries"], stats["guesses"]) == (RESET_TRIES, 0, [])
+
+
 def test_play_session_records_a_submitted_guess(client: "TestClient") -> None:
     """A PLAY guess returns its pattern and is counted and recorded in the session."""
     session_uuid = new_session(client)

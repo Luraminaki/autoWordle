@@ -54,7 +54,7 @@ function showSession(stats) {
   }
 }
 
-/** Load a session from the server and show it; back to setup when that fails. */
+/** Load the stored session from the server and show it; back to setup when that fails. */
 async function enterSession(sessionUuid) {
   let response;
   try {
@@ -80,7 +80,7 @@ initTheme();
 initHelp();
 
 const navigation = { onExit: goToSetup, onGone: goToSetup, onResync: showSession };
-mountSetup({ onSessionCreated: enterSession, onSessionResumed: showSession });
+mountSetup(showSession);
 mountGame(navigation);
 mountSolve(navigation);
 

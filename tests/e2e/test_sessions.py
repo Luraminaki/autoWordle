@@ -168,3 +168,13 @@ def test_resuming_from_the_field_asks_for_the_session_once(app_page: "Page") -> 
 
     expect(app_page.locator(SESSION_ID)).to_have_text(session_uuid)
     assert [request.url.endswith(SESSION_STATS_URL) for request in asked.items].count(True) == 1
+
+
+def test_a_new_game_shows_without_asking_for_its_stats(app_page: "Page") -> None:
+    """Creating a game answers its stats: the game screen needs no second request."""
+    asked: Collector[Request] = Collector()
+    app_page.on("request", asked)
+
+    _ = start_game(app_page)
+
+    assert [request.url.endswith(SESSION_STATS_URL) for request in asked.items].count(True) == 0

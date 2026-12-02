@@ -58,9 +58,14 @@ class CreateGameSessionRequest(BaseModel):
 
 
 class CreateGameSessionResponse(StatusResponse):
-    """Response body for `POST /create_game_session`."""
+    """Response body for `POST /create_game_session`.
+
+    Carries the new session's `session_stats` too (like `ResetGameSessionResponse`):
+    the client shows the game without a `get_game_session_stats` round trip.
+    """
 
     session_uuid: str | None = None
+    session_stats: GameSessionMeta | None = None
 
 
 class ResetGameSessionRequest(BaseModel):

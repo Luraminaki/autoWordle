@@ -23,6 +23,7 @@ const POOL_AFTER = { crane: [{ table: 1 }, { cable: 1 }, { fable: 1 }], slate: [
  */
 function statsAfter(word) {
   return {
+    pool_size: POOL_AFTER[word].length,
     pool_words: POOL_AFTER[word],
     information: 0,
     best_guess: null,
@@ -130,4 +131,21 @@ test('a left game draws nothing more', async (t) => {
   current = false;
   await done;
   assert.deepEqual(candidates(), []);
+});
+
+test("a guess's hints are asked for during its flip, and shown only once it's over", async (t) => {
+  const asked = serveStats(t);
+  let flipOver;
+  const flip = new Promise((resolve) => {
+    flipOver = resolve;
+  });
+  const done = keeper(1).sync(HISTORY, flip);
+  // Let the request go out and its answer come back while the flip still runs.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked, ['slate']);
+  assert.deepEqual(candidates(), []);
+
+  flipOver();
+  await done;
+  assert.deepEqual(candidates(), ['table']);
 });

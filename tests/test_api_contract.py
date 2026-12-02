@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from autoWordle import main
+from autoWordle.app import display
 from autoWordle.modules import statics
 from autoWordle.webapp import api_schemas, precompute_views
 from tests.api_support import (
@@ -55,7 +56,9 @@ SESSION_STATS_FIELDS = {
 }
 #: `guess_stats` fields read by `hints.js`.
 GUESS_STATS_FIELDS = {
+    "pool_size",
     "pool_words",
+    "elimination_counts",
     "information",
     "best_guess",
     "pool_letters",
@@ -127,6 +130,7 @@ def test_session_routes_answer_the_fields_the_game_reads(client: "TestClient") -
     word = post_session(client, WORD_TO_GUESS_URL, session_uuid)
 
     assert _missing(ENVELOPE | {"session_uuid"}, created) == set()
+    assert _missing(SESSION_STATS_FIELDS, created["session_stats"]) == set()
     assert _missing(SESSION_STATS_FIELDS, stats["session_stats"]) == set()
     assert _missing(SESSION_STATS_FIELDS, reset["session_stats"]) == set()
     assert _missing(ENVELOPE | {"pattern", "current_tries"}, guess) == set()
@@ -203,6 +207,14 @@ _JS_MEMBER = re.compile(r"^  ([A-Z_]+): '([A-Z_]+)',$", re.MULTILINE)
 def test_max_tries_limit_matches_the_frontend() -> None:
     """The setup screen's Max tries bound is the API's own."""
     expected = f"export const MAX_TRIES_LIMIT = {api_schemas.MAX_TRIES_LIMIT};"
+
+    assert expected in STATICS_JS.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["HINT_CANDIDATES_SHOWN", "HINT_SUGGESTIONS_SHOWN"])
+def test_hint_list_lengths_match_the_frontend(name: str) -> None:
+    """The panel shows as many words as the answer lists: the limits are the same."""
+    expected = f"export const {name} = {getattr(display, name)};"
 
     assert expected in STATICS_JS.read_text(encoding="utf-8")
 

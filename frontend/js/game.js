@@ -97,13 +97,17 @@ async function onSubmitError(g, err) {
   showToast(err.message);
 }
 
-// Flips the row, then records the guess everywhere it shows.
+// Flips the row and records the guess everywhere it shows.
 async function revealGuess(g, word, pattern) {
-  const statuses = await g.board.commitGuess(word, pattern);
-  if (game !== g) return;
-  statuses.forEach((status, i) => g.keyboard.setKeyStatus(word[i], status));
+  const revealed = g.board.commitGuess(word, pattern);
   g.history.words.push(word);
   g.history.patterns.push(pattern);
+  // The hints are asked for now, during the flip, and shown once it's over (not
+  // awaited: the next guess can go while they load; they queue in order).
+  if (g.hints) g.hints.sync(g.history, revealed);
+  const statuses = await revealed;
+  if (game !== g) return;
+  statuses.forEach((status, i) => g.keyboard.setKeyStatus(word[i], status));
   g.tries += 1;
   updateBadges(g);
 }
@@ -129,8 +133,6 @@ async function submitCurrentRow(g) {
   if (game !== g) return;
   if (isWinningPattern(response.pattern)) finish(g, true, word);
   else if (g.tries >= g.maxTries) finish(g, false, word);
-  // Not awaited: the next guess can go while the hints load (they queue in order).
-  if (g.hints) g.hints.sync(g.history);
 }
 
 // Enter while a guess is still being checked or flipped is kept, and runs

@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from autoWordle.modules import statics
-from tests.api_support import APP_SOURCES_URL, PROGRESS_URL
+from tests.api_support import ACTIVE_GAMES_URL, APP_SOURCES_URL, PROGRESS_URL, VERSION_URL
 from tests.e2e.game_page import (
     BUILD_BUTTON,
     BUILD_STATUS,
@@ -40,6 +40,8 @@ pytestmark = pytest.mark.e2e
 TOO_MANY_REQUESTS = {"detail": "Too many requests - please slow down and try again shortly."}
 #: HTTP status of that refusal.
 TOO_MANY_REQUESTS_STATUS = 429
+#: The routes the setup screen calls when it opens.
+SETUP_URLS = (VERSION_URL, ACTIVE_GAMES_URL, APP_SOURCES_URL)
 #: A finished build, as the progress stream reports it.
 DONE_EVENT = 'data: {"status": "done"}\n\n'
 
@@ -117,3 +119,25 @@ def test_a_refused_first_load_keeps_start_locked_until_a_retry(app_page: "Page")
 def test_the_resume_panel_has_the_heading_the_help_names(app_page: "Page") -> None:
     """The help sends players to "Resume a session": the setup screen has that heading."""
     expect(app_page.locator(RESUME_PANEL).get_by_role("heading")).to_have_text("Resume a session")
+
+
+def test_the_setup_screen_asks_for_everything_at_once(app_page: "Page") -> None:
+    """Version, active games and sources are requested together, not one after the other."""
+    held: Collector[Route] = Collector()
+    for url in SETUP_URLS:
+        _ = app_page.route(api_route(url), held)
+
+    _ = app_page.reload()
+
+    # Every route is held unanswered: each request here was sent without waiting for another.
+    expect(app_page.locator(SETUP_START)).to_be_disabled()
+    while len(held.items) < len(SETUP_URLS):
+        _ = app_page.wait_for_event("request")
+    assert sorted(route.request.url.rsplit("/", 1)[-1] for route in held.items) == [
+        "get_active_games",
+        "get_app_sources",
+        "version",
+    ]
+    for route in held.items:
+        route.continue_()
+    expect(app_page.locator(SETUP_START)).to_be_enabled()

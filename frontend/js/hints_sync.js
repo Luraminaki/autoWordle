@@ -20,18 +20,23 @@ import { renderHints, showHintsMessage } from './hints.js';
  * @param {() => boolean} options.isCurrent False once the game was left or replaced: stop drawing.
  * @param {(err: Error) => Promise<boolean>} options.onSessionError Handles a session-level
  *     error (gone, out of date), telling whether it did.
- * @returns {{sync: (history: {words: string[], patterns: string[]}) => Promise<void>}} `sync`
- *     brings the panel up to `history` (read when its turn comes); calls run one after the other.
+ * @returns {{sync: Function}} `sync(history, shown)` brings the panel up to `history` (read
+ *     when its turn comes), its requests sent at once but nothing drawn before the `shown`
+ *     promise settles (a guess's flip); calls run one after the other.
  */
 export function createHintsSync(container, sessionUuid, { hinted, isCurrent, onSessionError }) {
   let hintedCount = hinted;
   let queue = Promise.resolve();
 
-  // The call's answer, or null once its failure is shown (retried once first: it's idempotent).
-  async function fetchHints(call) {
+  // The call's answer, or null once its failure is shown (retried once first: it's
+  // idempotent). Nothing is drawn before `shown` settles (the guess's flip).
+  async function fetchHints(call, shown) {
     try {
-      return await retryOnce(call);
+      const response = await retryOnce(call);
+      await shown;
+      return response;
     } catch (err) {
+      await shown;
       if (isCurrent() && !(await onSessionError(err))) {
         showHintsMessage(container, `Could not load the hints: ${err.message}. They catch up after your next guess.`);
       }
@@ -44,16 +49,16 @@ export function createHintsSync(container, sessionUuid, { hinted, isCurrent, onS
     else showHintsMessage(container, 'No solver hints for this position.');
   }
 
-  async function catchUp({ words, patterns }) {
+  async function catchUp({ words, patterns }, shown) {
     if (!isCurrent()) return;
     if (words.length === 0) {
-      const response = await fetchHints(() => getInitialHints(sessionUuid));
+      const response = await fetchHints(() => getInitialHints(sessionUuid), shown);
       if (response && isCurrent()) show(response.guess_stats);
       return;
     }
     while (hintedCount < words.length) {
       const index = hintedCount;
-      const response = await fetchHints(() => getGuessStats(sessionUuid, words[index], patterns[index]));
+      const response = await fetchHints(() => getGuessStats(sessionUuid, words[index], patterns[index]), shown);
       if (!response || !isCurrent()) return;
       hintedCount = index + 1;
       if (hintedCount === words.length) show(response.guess_stats);
@@ -61,10 +66,10 @@ export function createHintsSync(container, sessionUuid, { hinted, isCurrent, onS
   }
 
   return {
-    sync(history) {
+    sync(history, shown = Promise.resolve()) {
       // Nothing shown yet (a new or resumed game): say hints are coming.
       if (container.hidden) showHintsMessage(container, 'Loading hints…');
-      queue = queue.then(() => catchUp(history));
+      queue = queue.then(() => catchUp(history, shown));
       return queue;
     },
   };

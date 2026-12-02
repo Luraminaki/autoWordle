@@ -26,7 +26,8 @@ const el = {
 };
 
 let appSources = null;
-let handlers = null;
+// Shows a session from its stats (app.js), once created or resumed here.
+let onSession = null;
 // The build whose progress the panel shows (startPrecompute's handle), or null.
 let build = null;
 
@@ -160,7 +161,8 @@ async function startGame() {
   try {
     const response = await createGameSession(el.lang.value, Number(el.length.value), el.mode.value, maxTries);
     saveSessionId(response.session_uuid);
-    await handlers.onSessionCreated(response.session_uuid);
+    // The answer carries the new session's stats: shown without another call.
+    onSession(response.session_stats);
   } catch (err) {
     showMessage(el.error, err.message);
   } finally {
@@ -206,7 +208,7 @@ async function resumeSession() {
   try {
     const response = await getGameSessionStats(uuid);
     el.resumeUuid.value = '';
-    handlers.onSessionResumed(response.session_stats);
+    onSession(response.session_stats);
   } catch (err) {
     showMessage(
       el.resumeError,
@@ -217,8 +219,8 @@ async function resumeSession() {
   }
 }
 
-export function mountSetup(screenHandlers) {
-  handlers = screenHandlers;
+export function mountSetup(showSession) {
+  onSession = showSession;
   el.tries.max = String(MAX_TRIES_LIMIT);
   el.tries.value = String(DEFAULT_MAX_TRIES);
 

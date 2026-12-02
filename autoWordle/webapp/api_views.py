@@ -252,7 +252,9 @@ def create_game_session(
 
     _ = state.sessions.insert(session, config.max_sessions)
     return response_type(
-        status=statics.StatusFunction.SUCCESS, session_uuid=session.meta.session_uuid
+        status=statics.StatusFunction.SUCCESS,
+        session_uuid=session.meta.session_uuid,
+        session_stats=session.meta,
     )
 
 
