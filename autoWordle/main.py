@@ -58,7 +58,12 @@ async def _internal_error(request: "Request", exc: Exception) -> JSONResponse:
     body = api_schemas.StatusResponse(
         status=statics.StatusFunction.ERROR, error=statics.ErrorCode.INTERNAL_ERROR
     )
-    return JSONResponse(status_code=500, content=body.model_dump(mode="json"))
+    # Starlette answers this outside every middleware: CacheHeaders never sees it.
+    return JSONResponse(
+        status_code=500,
+        content=body.model_dump(mode="json"),
+        headers={"Cache-Control": frontend.CACHE_NEVER},
+    )
 
 
 def _lifespan(
@@ -148,6 +153,8 @@ def _serve_frontend(
         frontend_dir (pathlib.Path): Its directory.
     """
 
+    # A plain function over `site`: FastAPI builds the route from its signature
+    # (`request: Request`), which a functools.partial would hide.
     def index(request: Request) -> Response:
         """Answer the index page with every stylesheet and module versioned.
 
@@ -160,7 +167,7 @@ def _serve_frontend(
         return frontend.index_response(site, request)
 
     for path in ("/", f"/{frontend.INDEX_FILE}"):
-        fastapi_app.add_api_route(path, index, methods=["GET"], include_in_schema=False)
+        fastapi_app.add_api_route(path, index, methods=["GET", "HEAD"], include_in_schema=False)
     fastapi_app.mount(
         "/", staticfiles.StaticFiles(directory=frontend_dir, html=True), name="autoWordle"
     )

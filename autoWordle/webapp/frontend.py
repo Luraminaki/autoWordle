@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Serve the static frontend with content-versioned URLs and the matching cache headers.
 
-At startup every file of the frontend is hashed. The index page is rewritten
-once: its stylesheet and script URLs get `?v=<hash>`, and an import map sends
-every module's plain URL (what `import './api.js'` resolves to) to its
+At startup every stylesheet and module of the frontend is hashed. The index page
+is rewritten once: its stylesheet and script URLs get `?v=<hash>`, and an import
+map sends every module's plain URL (what `import './api.js'` resolves to) to its
 versioned one, with a `modulepreload` link per module so they download in
 parallel instead of one import level at a time. A versioned URL never changes
-content, so it's cached for a year (`immutable`); everything else is
-revalidated (`no-cache`), the API answers are never stored (`no-store`), and
-the progress stream is `no-cache`.
+content, so it's cached for a year (`immutable`) - unless the file was edited
+since it was hashed (served `no-cache` then: restart the server to version it);
+everything else is revalidated (`no-cache`), the API answers are never stored
+(`no-store`), and the progress stream is `no-cache`.
 
 The list of modules comes from the files on disk: a module added or renamed
 needs no edit here, and one missing from the map (a file added while the
@@ -73,14 +74,38 @@ class Frontend:
     """The frontend's file versions and its rewritten index page.
 
     Attributes:
-        versions (dict[str, str]): Version of every file, by its URL path ("/js/app.js").
+        directory (pathlib.Path): The frontend's directory.
+        versions (dict[str, str]): Version of every stylesheet and module, by its URL
+            path ("/js/app.js").
+        stamps (dict[str, tuple[int, int]]): Size and modification time (ns) of each of
+            those files when it was hashed.
         index_html (bytes): The index page, every stylesheet and module versioned.
         index_etag (str): The index page's ETag.
     """
 
+    directory: "pathlib.Path"
     versions: dict[str, str]
+    stamps: dict[str, tuple[int, int]]
     index_html: bytes
     index_etag: str
+
+    def is_unchanged(self, path: str) -> bool:
+        """Tell whether a hashed file is still the one its version was computed from.
+
+        The files are read at request time: one edited while the server runs is
+        served with its new content under the old version, which must not be kept.
+
+        Args:
+            path (str): A versioned file's URL path.
+
+        Returns:
+            bool: Whether its size and modification time are those it was hashed with.
+        """
+        try:
+            stat = (self.directory / path.lstrip("/")).stat()
+        except OSError:  # deleted (or unreadable) since: not the hashed file any more
+            return False
+        return (stat.st_size, stat.st_mtime_ns) == self.stamps[path]
 
     def cache_control(self, path: str, query: str) -> str:
         """Choose the Cache-Control of a static file request.
@@ -90,11 +115,12 @@ class Frontend:
             query (str): The raw query string.
 
         Returns:
-            str: `immutable` for the current version of a file, else `no-cache` (an
-            older version's URL is answered with the current content, not to be kept).
+            str: `immutable` for the current version of a file not edited since it was
+            hashed, else `no-cache` (an older version's URL, or an edited file, is
+            answered with the current content, not to be kept).
         """
         asked = urllib.parse.parse_qs(query).get(VERSION_PARAM)
-        if asked and self.versions.get(path) == asked[0]:
+        if asked and self.versions.get(path) == asked[0] and self.is_unchanged(path):
             return CACHE_IMMUTABLE
         return CACHE_REVALIDATE
 
@@ -103,7 +129,7 @@ def _module_tags(versions: dict[str, str]) -> str:
     """Build the import map and the preload links of every module.
 
     Args:
-        versions (dict[str, str]): Version of every file, by URL path.
+        versions (dict[str, str]): Version of every stylesheet and module, by URL path.
 
     Returns:
         str: The HTML to put at the end of the page's head.
@@ -121,7 +147,7 @@ def _rewrite_index(html: str, versions: dict[str, str]) -> str:
 
     Args:
         html (str): The index page as written.
-        versions (dict[str, str]): Version of every file, by URL path.
+        versions (dict[str, str]): Version of every stylesheet and module, by URL path.
 
     Returns:
         str: The page as served.
@@ -146,7 +172,7 @@ def _rewrite_index(html: str, versions: dict[str, str]) -> str:
 
 
 def load_frontend(frontend_dir: "pathlib.Path") -> Frontend:
-    """Hash every frontend file and build the index page served at `/`.
+    """Hash every stylesheet and module of the frontend and build the index page served at `/`.
 
     Args:
         frontend_dir (pathlib.Path): The frontend's directory (with its `index.html`).
@@ -154,16 +180,43 @@ def load_frontend(frontend_dir: "pathlib.Path") -> Frontend:
     Returns:
         Frontend: The versions and the rewritten index page.
     """
-    versions = {
-        "/" + file.relative_to(frontend_dir).as_posix(): _version(file.read_bytes())
-        for file in sorted(frontend_dir.rglob("*"))
-        if file.is_file() and file.suffix in VERSIONED_SUFFIXES
-    }
+    versions: dict[str, str] = {}
+    stamps: dict[str, tuple[int, int]] = {}
+    for file in sorted(frontend_dir.rglob("*")):
+        if not file.is_file() or file.suffix not in VERSIONED_SUFFIXES:
+            continue
+        path = "/" + file.relative_to(frontend_dir).as_posix()
+        stat = file.stat()
+        stamps[path] = (stat.st_size, stat.st_mtime_ns)
+        versions[path] = _version(file.read_bytes())
     index_text = (frontend_dir / INDEX_FILE).read_text(encoding="utf-8")
     index_html = _rewrite_index(index_text, versions).encode("utf-8")
     return Frontend(
-        versions=versions, index_html=index_html, index_etag=f'"{_version(index_html)}"'
+        directory=frontend_dir,
+        versions=versions,
+        stamps=stamps,
+        index_html=index_html,
+        index_etag=f'"{_version(index_html)}"',
     )
+
+
+def _matches_etag(if_none_match: str | None, etag: str) -> bool:
+    """Tell whether an If-None-Match header names an ETag (RFC 9110: weak comparison).
+
+    Proxies such as Cloudflare weaken ETags (`W/"..."`), and a browser may send a
+    list or `*`.
+
+    Args:
+        if_none_match (str | None): The header, if any.
+        etag (str): The current (strong) ETag.
+
+    Returns:
+        bool: Whether the browser's copy is the current one.
+    """
+    if if_none_match is None:
+        return False
+    tags = [tag.strip().removeprefix("W/") for tag in if_none_match.split(",")]
+    return "*" in tags or etag in tags
 
 
 def index_response(frontend: Frontend, request: Request) -> Response:
@@ -177,7 +230,7 @@ def index_response(frontend: Frontend, request: Request) -> Response:
         Response: The page (`no-cache`, with its ETag), or a 304.
     """
     headers = {"Cache-Control": CACHE_REVALIDATE, "ETag": frontend.index_etag}
-    if request.headers.get("if-none-match") == frontend.index_etag:
+    if _matches_etag(request.headers.get("if-none-match"), frontend.index_etag):
         return Response(status_code=304, headers=headers)
     return Response(frontend.index_html, media_type="text/html", headers=headers)
 

@@ -260,6 +260,8 @@ def test_unexpected_error_gets_the_generic_envelope(
 
     assert response.status_code == 500
     assert response.json() == {"status": "ERROR", "error": "INTERNAL_ERROR"}
+    # Answered outside the cache middleware: the handler sets it itself.
+    assert response.headers["cache-control"] == "no-store"
     handler_records = [record for record in caplog.records if record.name == main.logger.name]
     assert [(record.getMessage(), record.exc_info) for record in handler_records] == [
         (f"Unhandled RuntimeError on GET {ACTIVE_GAMES_URL}", None)

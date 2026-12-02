@@ -122,6 +122,43 @@ def test_the_index_page_is_revalidated(site: TestClient) -> None:
     assert site.get(f"/{frontend.INDEX_FILE}").text == page.text
 
 
+@pytest.mark.parametrize("url", ["/", f"/{frontend.INDEX_FILE}"])
+def test_head_on_the_index_page_answers_like_get(site: TestClient, url: str) -> None:
+    """HEAD gets the rewritten page's headers (ETag, no-cache), not the raw file's."""
+    get = site.get(url)
+    head = site.head(url)
+
+    assert head.status_code == 200
+    assert {name: head.headers[name] for name in ("etag", "cache-control")} == {
+        name: get.headers[name] for name in ("etag", "cache-control")
+    }
+
+
+@pytest.mark.parametrize(
+    "if_none_match", ["W/{etag}", '"other", {etag}', "*"], ids=["weak", "list", "any"]
+)
+def test_the_index_page_matches_weak_and_listed_etags(site: TestClient, if_none_match: str) -> None:
+    """A proxy's weakened ETag (Cloudflare), a list of ETags and `*` all get the 304."""
+    etag = site.get("/").headers["etag"]
+
+    again = site.get("/", headers={"If-None-Match": if_none_match.format(etag=etag)})
+
+    assert again.status_code == 304
+
+
+def test_an_edited_file_is_not_cached_under_its_old_version(
+    site: TestClient, site_root: pathlib.Path
+) -> None:
+    """Edited after startup, a module is served with its new content: never as immutable."""
+    versioned = _import_map(site.get("/").text)[ENTRY_MODULE]
+    module = site_root / ENTRY_MODULE.lstrip("/")
+    _ = module.write_text(module.read_text(encoding="utf-8") + "\n// edited\n", encoding="utf-8")
+
+    answer = site.get(versioned)
+
+    assert answer.headers["cache-control"] == "no-cache"
+
+
 def test_a_versioned_file_is_cached_for_good(site: TestClient) -> None:
     """The current version's URL is immutable for a year."""
     versioned = _import_map(site.get("/").text)[ENTRY_MODULE]
