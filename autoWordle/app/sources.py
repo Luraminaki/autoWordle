@@ -97,7 +97,7 @@ def refresh_lang_launcher_if_stale(
     """Look up `(lang, word_length)`'s `LangLauncher`, loading exhaustive data newly on disk.
 
     `app_sources` is a plain in-memory structure shared across a single
-    process, unlike `SESSION_STORE`/`PRECOMPUTE_STORE` (SQLite-backed
+    process, unlike the session and precompute job stores (SQLite-backed
     specifically to stay correct across multiple `uvicorn` workers) - a build
     completed by `run_precompute_job` on a *different* worker mutates only
     that worker's own copy, so this worker's `app_sources` never learns about

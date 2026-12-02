@@ -1,7 +1,7 @@
 """No dead code: every definition is used by the code it belongs to.
 
-Every function, class, method and module-level constant of the product (the package under
-``src/``) is referenced by the product; one only the tests use belongs in a test helper
+Every function, class, method and module-level constant of the product (``autoWordle/`` and
+``scripts/``) is referenced by the product; one only the tests use belongs in a test helper
 module. A helper of ``tests/`` is referenced by some test, and a fixture is requested by some
 test's or fixture's parameter. A reference is a name, an attribute, an import, or a word of a
 string (annotations in quotes, names looked up by ``getattr``), but never a docstring's word nor

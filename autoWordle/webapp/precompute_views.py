@@ -46,7 +46,7 @@ def precompute(
 
     Returns immediately - `should_start` in the underlying job-store result
     decides whether *this* request is the one that actually schedules the
-    (potentially multi-minute) build as a background task; a duplicate
+    build as a background task (seconds, or minutes with `use_compendium`); a duplicate
     request for the same, already-running/queued combination just reports
     its current status instead of starting a second one.
 

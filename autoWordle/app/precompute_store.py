@@ -49,9 +49,9 @@ STALE_TIMEOUT_SECONDS = 30.0
 # A DONE/FAILED row untouched for longer than this is prunable - generous
 # margin over any realistic SSE-client polling delay, so no client can lose
 # its terminal status update, while still keeping precompute_jobs.sqlite from
-# accumulating rows forever across an app's lifetime. Public: api_views.py's
+# accumulating rows forever across an app's lifetime. Public: precompute_views.py's
 # `/precompute` route calls prune_finished with this value, mirroring how
-# create_game_session calls SESSION_STORE.delete_expired.
+# create_game_session calls SessionStore.delete_expired.
 FINISHED_RETENTION_SECONDS = 3600.0
 
 

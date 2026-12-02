@@ -29,155 +29,211 @@ metadata at runtime. See [CHANGELOG.md](CHANGELOG.md) for the full version histo
   - [PROJECT LAYOUT](#project-layout)
   - [API](#api)
   - [INSTALLATION](#installation)
+  - [DEPLOYMENT](#deployment)
   - [PLAYING THE GAME](#playing-the-game)
 
 <!-- /TOC -->
 
 ## TL;DR
 
-"I don't want to install anything or read anything, just make it quick and easy please." I hear you say? Sure, just click [here](https://autowordle.onrender.com) and have fun. 
+"I don't want to install anything or read anything, just make it quick and easy please." I hear you say? Sure, just click [here](https://autowordle.onrender.com) and have fun.
 
 ## ARCHITECTURE
 
-autoWordle is a [FastAPI](https://fastapi.tiangolo.com/) backend. Game
-sessions are persisted to a SQLite file (`data/sessions.sqlite`, WAL mode -
-the same approach already used for the pattern-compendium cache), not an
-in-memory dict, so they survive app restarts and work correctly across
-multiple `uvicorn` workers; they're garbage-collected after
-`SESSION_TTL_SECONDS` of inactivity (see `config.json`). The app serves
-`frontend/` as static files, if present - a plain HTML/CSS/JS app with no
-build step (native ES modules), so nothing needs installing or compiling to
-run it.
+autoWordle is a [FastAPI](https://fastapi.tiangolo.com/) backend that also
+serves `frontend/` as static files - a plain HTML/CSS/JS app with no build
+step (native ES modules), so nothing needs installing or compiling to run it.
+The frontend is same-origin, so there's no CORS middleware.
 
-Logging goes through the stdlib `logging` module (rotating file +
-console, configured once in `autoWordle/app/logging_utils.py` from
-`config.json`'s `logging_level`), not bare `print()` - the log format
-includes `%(funcName)s`, so there's no need for the
-`inspect.currentframe().f_code.co_name` dance the codebase used to do just to
-know which function logged a message.
+Everything the routes share (the loaded word lists and solver data, both
+SQLite stores, the rate limiters) is built once at startup in
+`webapp/app_state.py` and injected into each route; importing the package
+loads nothing.
 
-Every API route is rate-limited per client IP (an in-memory sliding window,
-independent per `uvicorn` worker - it's blunting abusive bursts, not
-metering an exact global quota) - `DEFAULT_RATE_LIMIT_PER_MINUTE` (default
-`60`) for the API as a whole, and a stricter `PRECOMPUTE_RATE_LIMIT_PER_MINUTE`
-(default `5`) specifically for `POST /precompute`, since a build can run for
-minutes of real CPU time. Both are optional `config.json` keys; omitting them
-keeps the defaults.
+- **Sessions** live in a SQLite file (`data/sessions.sqlite`, WAL mode), not
+  an in-memory dict, so they survive an app restart *as long as the `data/`
+  folder does* (locally, yes; on Render, no - see
+  [DEPLOYMENT](#deployment)). They're garbage-collected after
+  `SESSION_TTL_SECONDS` of inactivity. The store holds at most
+  `MAX_SESSIONS` (200 in the shipped `config.json`): when it's full, a new
+  session evicts the least recently active one instead of being refused.
+  Two overlapping requests on the same session can't both apply their
+  change: the second one gets `SESSION_CONFLICT`.
+- **Logging** goes through the stdlib `logging` module, configured from
+  `config.json`'s `logging_level` (`autoWordle/app/logging_utils.py`): to the
+  console, and to a rotating file `autoWordle.<pid>.log` (5 MB, 5 backups) in
+  the directory the server was started from - one file per process, so a
+  restart starts a new file.
+- **Rate limiting**: every API route is limited per client (an in-memory
+  sliding window per `uvicorn` worker - it blunts abusive bursts, it doesn't
+  meter an exact global quota): `DEFAULT_RATE_LIMIT_PER_MINUTE` (default
+  `60`) for the API as a whole, and a stricter
+  `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` (default `5`) for `POST /precompute`.
+  The client is identified by the `client_ip_header` request header
+  (default `CF-Connecting-IP`, set by Cloudflare in front of Render), or by
+  the TCP peer address when that's `null` or the header is missing - see
+  [config.json reference](INSTALL.md#configjson-reference).
 
 ```
 autoWordle/                  # the installable package
-├── main.py                  # FastAPI app factory (composition root)
-├── app/                      # session/app-state domain + cross-cutting utilities
-│   ├── models.py              # session/app-state management
-│   ├── session_store.py        # SQLite-backed persistent session store
-│   ├── precompute_store.py      # SQLite-backed precompute job progress/queue/lock
-│   ├── display.py                # pure display-formatting helpers (models companion)
-│   ├── schemas.py                 # core Pydantic domain models (config, app sources, session state)
-│   ├── logging_utils.py            # logging setup (rotating file + console)
-│   └── paths.py                   # app-root resolution (AUTOWORDLE_APP_ROOT)
-├── webapp/                   # FastAPI web transport layer - the only part that imports fastapi
-│   ├── api_views.py            # routes (/api/app/...)
-│   └── api_schemas.py           # HTTP request/response contracts
-└── modules/                  # core game/solver engine - no FastAPI dependency
-    ├── statics.py              # enums, pattern<->emoji conversion
-    ├── helpers.py               # LangLauncher, per-language orchestration
-    ├── word_codec.py             # word-list/int-codec/CSV I/O (helpers companion)
-    ├── wordle.py                 # per-session game/solver state
-    ├── computing.py              # pattern/candidate-pool algorithms
-    ├── vectorized_compendium.py    # numpy-vectorized compendium/cache streaming (helpers companion)
-    ├── entropy.py                 # entropy ranking + ProcessPoolExecutor (computing companion)
-    └── compendium_cache.py        # SQLite pattern cache
+├── main.py                  # FastAPI app factory: lifespan, error handler, routers, frontend mount
+├── app/                     # session/app-state domain + cross-cutting utilities
+│   ├── models.py            # game sessions: create, reset, guess, solver hints
+│   ├── sources.py           # loads config.json, word lists and solver data; picks up data built later
+│   ├── session_store.py     # SQLite-backed persistent session store
+│   ├── precompute_jobs.py   # runs "Build solver data" jobs and their queue
+│   ├── precompute_store.py  # SQLite-backed precompute job progress/queue/lock
+│   ├── rate_limiter.py      # in-memory sliding-window rate limiter
+│   ├── display.py           # pure display-formatting helpers (models companion)
+│   ├── schemas.py           # core Pydantic models (config, app sources, session state)
+│   ├── logging_utils.py     # logging setup (rotating file + console)
+│   └── paths.py             # app-root resolution (AUTOWORDLE_APP_ROOT), version lookup
+├── webapp/                  # FastAPI web layer - with main.py, the only code importing fastapi
+│   ├── app_state.py         # shared state built at startup, injected into routes
+│   ├── api_views.py         # game routes (/api/app/...) and the rate-limit dependencies
+│   ├── precompute_views.py  # /precompute and its SSE progress stream
+│   └── api_schemas.py       # HTTP request/response contracts, error codes
+├── modules/                 # core game/solver engine - no FastAPI dependency
+│   ├── solver.py            # on-the-fly numpy solver: patterns, narrowing, entropy ranking
+│   ├── wordle.py            # per-session game/solver state
+│   ├── computing.py         # pattern/candidate-pool algorithms, elimination suggestions
+│   ├── helpers.py           # LangLauncher, per-language orchestration
+│   ├── word_codec.py        # word-list/int-codec/CSV I/O (helpers companion)
+│   ├── sqlite_utils.py      # shared SQLite connection/transaction helpers
+│   └── statics.py           # enums, pattern<->emoji conversion
+└── legacy/                  # previous compendium-backed solver, only used with `use_compendium`
+    ├── compendium.py        # LangLauncher's compendium operations (build/open, lookups)
+    ├── compendium_cache.py  # SQLite pattern cache, one table per pattern
+    ├── vectorized_compendium.py  # numpy-vectorized streaming compendium builder
+    ├── entropy.py           # entropy ranking across a ProcessPoolExecutor
+    └── legacy_compendium.py # original pure-Python pipeline, kept as a benchmark baseline
 ```
 
 `config.json` and `data/` live outside the package, at the repository root -
-they're runtime/user data (including multi-hundred-MB generated caches under
-`data/`), not code, so they aren't bundled into an installed package.
+they're runtime/user data, not code, so they aren't bundled into an installed
+package.
 
 ## THE SOLVER
 
-Guessing narrows down the pool of candidate words by pattern (⬛/🟨/🟩). For
-a given word list, autoWordle can precompute, once:
-- a **pattern compendium**: every `(guess, word)` pair bucketed by the
-  pattern it produces, cached in SQLite (one table per pattern - benchmarked
-  against a single indexed table, and consistently smaller/faster: a
-  secondary index would duplicate the pattern value across millions of rows,
-  which per-pattern tables never need to store at all)
-- an **entropy ranking** of every word (bits of information gained, i.e. how
-  much a guess is expected to narrow the pool down) - this is what powers
-  the "best opening word" suggestion
+Guessing narrows down the pool of candidate words by pattern (⬛/🟨/🟩).
+`modules/solver.py` does it on the fly with numpy: it computes the patterns
+of a guess against the remaining candidates in bounded chunks, keeps the
+candidates that would have produced the observed pattern, and ranks guesses
+by **entropy** (bits of information a guess is expected to gain, i.e. how
+much it should narrow the pool down). While the pool is large only its own
+words are ranked; once it's down to 50 words or fewer, every word of the
+list is scored against it too, so a word that can't be the answer can still
+be suggested to split a family like "wight/tight/night/might". Ties go to a
+word that can still be the answer.
 
-Computing this is `O(n**2)` in the word count either way, but *how* it's
-built matters a lot for both memory and speed. `vectorized_compendium`
-streams every `(guess, word)` pair straight to the SQLite cache in bounded
-batches (never materializing the full pair set in memory at once, unlike
-`legacy_compendium.build_pattern_compendium`), and computes each guess's pattern
-against the *entire* pool as a handful of vectorized numpy array operations
-rather than one Python-level function call per pair. Benchmarked against the
-straightforward full-compendium-in-memory approach: for the bundled
-2315-word `wordle.txt` list, same wall time but ~10x lower peak RSS (~800MB
-down to ~80MB); for a 7452-word list at `word_length=6`, ~2x faster *and*
-~40x lower peak RSS (~6GB down to ~140MB) - the gap widens with pool size,
-since vectorization amortizes better the more pairs there are.
+What can't be computed per turn is the ranking of the *whole* word list
+(the "best opening word", and what Solve/Assisted start from). That's the
+**solver data**: one `data/<list>_<N>_info.csv` per word list and word length
+(tens to a few hundred KB). It is **not shipped with the repository**
+(generated files are gitignored): it's built on first use with the "Build
+solver data" button on the setup screen (or `POST /precompute`, or the CLI in
+[INSTALL.md](INSTALL.md#building-solver-data)), in seconds - about 0.2 s for
+the 2315-word `wordle.txt` at 5 letters, about 2-3 s for `en.txt` at 6
+letters. The build runs in the background and streams its progress over
+Server-Sent Events (`GET /precompute_progress`). `app/precompute_store.py`
+(SQLite-backed) tracks jobs across workers: the same `(lang, word_length)` is
+never built twice, one build runs at a time, and the others queue behind it.
+Once built, the data is picked up without a restart.
 
-This is only computed for the bundled 5-letter `wordle.txt` answer list by
-default (see `data/wordle_5_compendium.sqlite`/`data/wordle_5_info.csv`) -
-it's still `O(n**2)` in time, so it's not triggered automatically for the
-much larger `en.txt`/`fr.txt` dictionaries. Besides the manual CLI command
-(see [INSTALL.md](INSTALL.md#regenerating-solver-data-for-a-new-languageword-length)),
-it can now also be triggered on demand through `POST /precompute`
-(`{"lang", "word_length"}`), which runs the build in the background and
-returns immediately with the job's status (`running`/`queued`) and, if
-queued, its position; live progress (`% complete`, ETA) streams over
-Server-Sent Events from `GET /precompute_progress?lang=...&word_length=...`
-until the job finishes. Since this app can run multiple `uvicorn` workers,
-`app/precompute_store.py` (SQLite-backed, same reasoning as the session
-store) tracks job state across all of them: it never builds the same
-`(lang, word_length)` twice, caps global concurrency at one build at a time
-(two heavy numpy builds would only fight over the same cores), and queues
-everything else, handing off to the next queued job as each one finishes.
+`GAME_MODE_PLAY` only needs the plain word list; `GAME_MODE_SOLVE` and
+`GAME_MODE_ASSISTED` need the solver data for the language/word length picked.
 
-`GAME_MODE_PLAY` only ever needs the plain word list (no precomputed data
-required); `GAME_MODE_SOLVE`/`GAME_MODE_ASSISTED` need the exhaustive data
-above for whichever language/word length was requested.
+The previous design is still available behind the `use_compendium` config
+key (default `false`): every `(guess, word)` pattern is precomputed into a
+per-list SQLite "compendium" (`data/<list>_<N>_compendium.sqlite`, about
+100 MB for `wordle.txt`, over 1 GB for `en.txt` at 6 letters) and candidates
+are looked up there. Its code lives in `autoWordle/legacy/`; building it
+takes minutes for the large dictionaries.
 
 ## PROJECT LAYOUT
 
 - `autoWordle/` - the package (see [ARCHITECTURE](#architecture))
-- `data/` - word lists and generated solver-data sidecars (gitignored)
-- `scripts/` - manual/dev tools, not part of the installed package or test suite:
-  - `benchmarks/testouille_wordle.py`: self-play benchmark harness (win-rate/attempt stats)
-  - `benchmarks/benchmark_compendium.py`: before/after timing & size benchmarks
-    for the pattern-compendium/entropy pipeline
-  - `profiling/read_profile.py`: generic cProfile `.prof` report reader/summarizer
+- `config.json` - the app's settings (see
+  [config.json reference](INSTALL.md#configjson-reference))
+- `data/` - the word lists (`wordle.txt`, `en.txt`, `fr.txt`; each `*.txt`
+  is a language) and everything generated at runtime: solver data
+  (`*_info.csv`, plus `*_compendium.sqlite` with `use_compendium`),
+  `sessions.sqlite` and `precompute_jobs.sqlite` - all gitignored
+- `frontend/` - pure JS/HTML/CSS frontend, no build step; served directly by
+  the backend
+- `scripts/` - manual/dev tools, not part of the installed package; run them
+  from the repository root:
+  - `python -m scripts.benchmarks.testouille_wordle`: self-play benchmark
+    (win rate, average/median tries); needs `data/wordle_5_info.csv`, or
+    builds it first
+  - `python -m scripts.benchmarks.benchmark_compendium`: timing/size
+    benchmarks of the legacy compendium pipeline
+  - `python -m scripts.profiling.read_profile <file.prof>`: cProfile report
+    reader (`--help` for the options)
 - `tests/` - pytest suite, runs against a tiny synthetic word list
   (`tests/data/mini.txt`), never the real `data/` files
-- `frontend/` - pure JS/HTML/CSS frontend, no build step; served directly by
-  the backend (see [ARCHITECTURE](#architecture))
+- `screenshots/` - the images in this README
 
 ## API
 
-All routes are under `/api/app/` (see `autoWordle/webapp/api_views.py`); interactive
-docs are served at `/docs` once the app is running. Every response has a
-`status` (`SUCCESS`/`ERROR`/...) and `error` field.
+All routes are under `/api/app/` (`autoWordle/webapp/api_views.py` and
+`precompute_views.py`); interactive docs, with the running version, are
+served at `/docs`.
 
-| Route | Method | Purpose |
-|---|---|---|
-| `/version` | GET | Report the running app version |
-| `/get_active_games` | GET | Garbage-collect expired sessions, report the active count |
-| `/get_app_sources` | GET | Report available languages/word lengths |
-| `/create_game_session` | POST | Start a session (`lang`, `word_length`, `max_tries`, `game_mode`) |
-| `/reset_game_session` | POST | Reset a session to a fresh state |
-| `/delete_game_session` | POST | Delete a session |
-| `/get_game_session_stats` | POST | Report a session's mode/tries/guesses/patterns |
-| `/get_word_to_guess` | POST | Reveal the hidden word (solve/assisted modes) |
-| `/get_guess_stats` | POST | Elimination/solver statistics for a guess (solve/assisted modes) |
-| `/submit_guess` | POST | Submit a guess, get back its emoji pattern (play mode) |
-| `/precompute` | POST | Trigger (or join) an exhaustive-data build for `lang`/`word_length` |
-| `/precompute_progress` | GET | SSE stream of a precompute job's live progress/ETA until it finishes |
+| Route | Method | Modes | Purpose |
+|---|---|---|---|
+| `/version` | GET | - | Report the running app version |
+| `/get_active_games` | GET | - | Garbage-collect expired sessions, report the active count |
+| `/get_app_sources` | GET | - | Report the config, languages, word lengths and which have solver data |
+| `/create_game_session` | POST | any | Start a session: `lang`, `word_length`, optional `max_tries` (default `6`, at most `50`) and `game_mode` (default `GAME_MODE_PLAY`) |
+| `/reset_game_session` | POST | any | Restart a session (`session_uuid`, optional `game_mode`/`max_tries`, same defaults); same mode check as creation |
+| `/delete_game_session` | POST | any | Delete a session (succeeds even if it doesn't exist) |
+| `/get_game_session_stats` | POST | any | Report a session's mode/tries/guesses/patterns |
+| `/get_word_to_guess` | POST | any | Reveal the hidden word - a deliberate debug cheat, in every mode |
+| `/submit_guess` | POST | Play, Assisted | Submit a guess (`word`), get back its emoji pattern |
+| `/get_initial_hints` | POST | Assisted | Solver hints before the first guess (`guess_stats` is `null` in other modes) |
+| `/get_guess_stats` | POST | Solve, Assisted | Narrow the pool with a guess and its pattern (`word`, `pattern`), get solver statistics (`null` in Play mode, or when no candidate matches - the session is then left unchanged) |
+| `/precompute` | POST | - | Build (or join the build of) the solver data for `lang`/`word_length` |
+| `/precompute_progress` | GET | - | SSE stream of a build's progress/ETA (`?lang=...&word_length=...`) until it ends |
+
+Every JSON response carries `status` (`SUCCESS` or `ERROR`) and `error`:
+
+- **Expected failures** are HTTP 200 with `status: "ERROR"` and an error
+  code: `SESSION_NOT_FOUND` (unknown, expired, deleted or evicted session),
+  `SESSION_CONFLICT` (another request changed the session meanwhile - retry),
+  `WORD_LENGTH_OUT_OF_RANGE` (outside `min_word_length`..`max_word_length`),
+  `INVALID_LENGTH` (guess or pattern not of the session's word length),
+  `INVALID_WORD <word>` (not in the word list), `NO_TRIES_REMAINING`. A few
+  refusals carry a readable message instead (a mode that needs solver data
+  not built yet, `submit_guess` in Solve mode, an unknown language for
+  `/precompute`).
+- **Invalid requests** (missing field, `max_tries` over 50, a pattern that
+  isn't made of ⬛/🟨/🟩, ...) are HTTP 422 with FastAPI's
+  `{"detail": [...]}` body.
+- **Too many requests** are HTTP 429 with
+  `{"detail": "Too many requests - please slow down and try again shortly."}`.
+- **Unexpected errors** are HTTP 500 with
+  `{"status": "ERROR", "error": "INTERNAL_ERROR"}`; the details only go to
+  the server log.
+- **`/precompute_progress`** sends `data: {...}` events with `status`
+  (`queued`/`running`/`done`/`failed`), `fraction_done`, `eta_seconds`,
+  `position` and `error` (plus `current_job` while queued), and ends on
+  `done` or `failed`. It sends a single `{"status": "not_found"}` for a job
+  that was never requested, and `{"status": "error", "error": ...}` for an
+  out-of-range length or an unexpected failure.
 
 ## INSTALLATION
 
-See [INSTALL.md](INSTALL.md) for Windows/Debian/Ubuntu/Arch setup instructions.
+See [INSTALL.md](INSTALL.md) for Windows/Debian/Ubuntu/Arch setup instructions,
+running the app, the `config.json` reference and the development checks.
+
+## DEPLOYMENT
+
+The public instance runs on Render, without Docker: see
+[Deploying on Render](INSTALL.md#deploying-on-render). In short: on Render,
+solver data and sessions are lost on every restart or deploy (its disk is
+ephemeral), so the first Solve/Assisted game of a language/word length after
+one shows "Build solver data" again - a few seconds.
 
 ## PLAYING THE GAME
 
@@ -185,37 +241,46 @@ Once the app is running (see [INSTALL.md](INSTALL.md#running-the-app)), open
 `http://127.0.0.1:10000/` (or wherever the server is bound) in a browser -
 the backend serves the frontend directly, nothing else to start or build.
 
-**Setup screen**: pick a language, word length, game mode, and max tries,
-then Start.
+**Setup screen**: pick a language, word length, game mode, and max tries
+(1 to 50), then Start. The word lengths offered are `default_word_lengths`
+from `config.json` plus, per language, any length whose solver data was
+found at startup: to offer 6-letter English games, build `en`/6 with the CLI
+in [INSTALL.md](INSTALL.md#building-solver-data) and restart. (Adding `6` to
+`default_word_lengths` instead applies to every word list, and `wordle.txt`
+only has 5-letter words: the app then refuses to start.)
 
 ![Setup screen](screenshots/setup.png)
 
 - `GAME_MODE_PLAY`: the classic game - guess the hidden word within the
   allotted tries.
 - `GAME_MODE_ASSISTED`: same as Play, plus a live solver-hints panel
-  (candidates remaining, best next guess, elimination suggestions) after
-  every guess.
+  (candidates remaining, best next guess, elimination suggestions), shown
+  from the start of the game and updated after every guess.
 
   ![Assisted mode's solver-hints panel](screenshots/assisted-mode.png)
 
 - `GAME_MODE_SOLVE`: for solving an *external* puzzle (paper, another site,
   a friend) rather than one this app generated - enter a guess and manually
   set the pattern it produced, and the solver narrows the candidate pool
-  down for you from there.
+  down for you from there. A pattern no candidate matches (a typo) is
+  refused and the session stays as it was, so you can correct it.
 
-Solve/Assisted need the exhaustive solver data described in
-[THE SOLVER](#the-solver). If it isn't built yet for the language/word
-length picked, the setup screen offers a "Build solver data" button with a
-live progress bar instead of blocking Start outright - the same job as
-`POST /precompute` (see [API](#api)).
+Solve/Assisted need the solver data described in [THE SOLVER](#the-solver).
+If it isn't built yet for the language/word length picked, the setup screen
+offers a "Build solver data" button with a live progress bar; Start unlocks
+when it's done (a few seconds).
+
+The **"?"** button in the header opens a "How to play" guide: what each mode
+does and what every field of the Assisted hints panel means.
 
 **Sessions** persist across page reloads via the browser's `localStorage`,
 and are resumed automatically. If the browser doesn't keep that (e.g.
 cleared on close), every game screen shows its session ID with a copy
 button - paste it into the "Resume a session" box on the setup screen to
-pick up where you left off, as long as the session itself hasn't since
-expired (`SESSION_TTL_SECONDS` in `config.json`, 30 minutes of inactivity
-by default).
+pick up where you left off, as long as the session itself still exists on
+the server: it expires after `SESSION_TTL_SECONDS` of inactivity (30 minutes
+in the shipped `config.json`), can be evicted by newer sessions once
+`MAX_SESSIONS` is reached, and on Render doesn't survive a restart.
 
 The on-screen keyboard (Play/Assisted) can be toggled between QWERTY and
 AZERTY layouts - purely cosmetic rearrangement of the clickable keys;

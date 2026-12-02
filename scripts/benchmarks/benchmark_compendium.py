@@ -6,10 +6,10 @@ opening") information for controlled synthetic word lists and the real bundled `
 answer list, reporting wall time, file size, and peak RSS for each stage - once for the
 original pure-Python pipeline (``legacy_compendium.build_pattern_compendium`` +
 ``legacy_compendium.compute_words_information``, no longer used by the real app but kept as
-the historical baseline) and once for the current one
+the historical baseline) and once for its successor
 (``vectorized_compendium.stream_pattern_compendium_to_cache`` +
-``entropy.rank_words_by_entropy``), so the comparison this script exists for stays
-meaningful instead of only measuring the side nothing uses anymore.
+``entropy.rank_words_by_entropy``). Both now live in ``autoWordle.legacy`` and only run with
+``use_compendium``; the default solver (``autoWordle.modules.solver``) needs no compendium.
 
 Run with: ``python -m scripts.benchmarks.benchmark_compendium`` from the repository root.
 

@@ -4,28 +4,30 @@ autoWordle is a plain Python (FastAPI) backend. It's packaged with a standard
 `pyproject.toml` and installed with the stdlib `venv` + `pip` - no extra
 tooling (uv, Poetry, ...) required.
 
-Requires **Python 3.12+**.
+Requires **Python 3.12+** (`pip` refuses to install it on 3.11 or older).
 
 <!-- TOC -->
 
 - [INSTALL](#install)
   - [Windows](#windows)
-  - [Linux (Debian / Ubuntu)](#linux-debian--ubuntu)
+  - [Linux (Ubuntu / Debian)](#linux-ubuntu--debian)
   - [Linux (Arch)](#linux-arch)
   - [Running the app](#running-the-app)
+  - [Deploying on Render](#deploying-on-render)
   - [config.json reference](#configjson-reference)
+  - [Building solver data](#building-solver-data)
   - [Running the tests](#running-the-tests)
-  - [Regenerating solver data for a new language/word length](#regenerating-solver-data-for-a-new-languageword-length)
 
 <!-- /TOC -->
 
 Two install options below, and every OS section shows both:
-- `pip install -e .` - just the app itself (FastAPI, numpy, etc.) - all you
-  need to **run** the game.
-- `pip install -e ".[dev]"` - adds the test and quality tools (`pytest`, `pytest-cov`,
-  `httpx`, `ruff`, `basedpyright`, `pylint`, `radon`, `vulture`) on top - only needed
-  if you're going to **run the tests or lint** (see
-  [Running the tests](#running-the-tests)). Skip it if you just want to play.
+- `pip install -e .` - just the app itself (FastAPI, uvicorn, numpy, ...) -
+  all you need to **run** the game.
+- `pip install -e ".[dev]"` - adds the test and quality tools (`pytest`,
+  `pytest-cov`, `httpx2`, `ruff`, `basedpyright`, `pylint`, `radon`,
+  `vulture`) on top - only needed if you're going to **run the tests or
+  lint** (see [Running the tests](#running-the-tests)). Skip it if you just
+  want to play.
 
 ## Windows
 
@@ -39,13 +41,22 @@ Two install options below, and every OS section shows both:
    # Or, to also be able to run tests/lint: pip install -e ".[dev]"
    ```
 
-## Linux (Debian / Ubuntu)
+## Linux (Ubuntu / Debian)
 
-Debian/Ubuntu split `venv` out of the base `python3` package, so install it explicitly first:
+Debian and Ubuntu split `venv` out of the base Python package, so install it
+explicitly. Which Python package to use depends on the release:
+
+| Release | Python | Packages |
+| --- | --- | --- |
+| Ubuntu 24.04 | 3.12 | `python3.12 python3.12-venv` |
+| Debian 13 (trixie) | 3.13 | `python3 python3-venv` |
+| Debian 12 (bookworm), Ubuntu 22.04 | 3.11 / 3.10 - **too old** | install Python 3.12+ another way first (e.g. from [python.org](https://www.python.org/downloads/source/)) |
+
+Ubuntu 24.04:
 
 ```bash
 sudo apt update
-sudo apt install python3.12 python3.12-venv python3-pip
+sudo apt install python3.12 python3.12-venv
 
 python3.12 -m venv .venv
 source .venv/bin/activate
@@ -53,9 +64,21 @@ pip install -e .
 # Or, to also be able to run tests/lint: pip install -e ".[dev]"
 ```
 
+Debian 13:
+
+```bash
+sudo apt update
+sudo apt install python3 python3-venv
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+# Or, to also be able to run tests/lint: pip install -e ".[dev]"
+```
+
 ## Linux (Arch)
 
-Arch's `python` package already bundles `venv`:
+Arch's `python` package (a current 3.x) already bundles `venv`:
 
 ```bash
 sudo pacman -S python python-pip
@@ -77,19 +100,29 @@ uvicorn autoWordle.main:app --reload --port 10000
 Then open **http://127.0.0.1:10000/** in a browser to play - the same
 `uvicorn` process serves the frontend directly, nothing else to start or
 build. See [PLAYING THE GAME](README.md#playing-the-game) in the README for
-how the web UI itself works.
+how the web UI itself works. Solve and Assisted need solver data, which
+isn't in the repository: the setup screen's "Build solver data" button
+builds it in a few seconds (see [Building solver data](#building-solver-data)).
 
 **`--reload` is for development only** - it watches source files and
-restarts the process on every change, which forces a single worker process
-and adds file-watching overhead you don't want under real traffic. For
-production, drop it and add `--workers` instead (sized to available CPU
-cores), and bind explicitly with `--host 0.0.0.0` - uvicorn otherwise
-defaults to `127.0.0.1` (loopback-only), which isn't reachable from outside
-the machine/container it's running on:
+restarts the process on every change. To serve it for real, drop it and bind
+explicitly with `--host 0.0.0.0` (uvicorn otherwise defaults to `127.0.0.1`,
+loopback-only, which isn't reachable from outside the machine/container):
 
 ```bash
-uvicorn autoWordle.main:app --host 0.0.0.0 --port 10000 --workers 4
+uvicorn autoWordle.main:app --host 0.0.0.0 --port 10000
 ```
+
+Run **one worker** (no `--workers`): that's how the public instance runs.
+Each extra worker loads its own copy of every word list and solver data, and
+keeps its own rate-limit counters (so the effective limit becomes the
+configured one times the worker count). Sessions and build jobs are stored
+in SQLite, so several workers would still share them correctly.
+
+If the server is reachable by anyone and is **not** behind Cloudflare, set
+`client_ip_header` to `null` in `config.json` (see the
+[reference](#configjson-reference)): with the shipped value, a client could
+send its own `CF-Connecting-IP` header and pick its own rate-limit key.
 
 The app reads `config.json` and the `data/` folder relative to the current
 working directory by default - run it from the repository root. To run it
@@ -100,33 +133,101 @@ set `AUTOWORDLE_APP_ROOT`:
 AUTOWORDLE_APP_ROOT=/path/to/autoWordle uvicorn autoWordle.main:app --port 10000
 ```
 
-The API is served under `/api/app/...` (see `autoWordle/webapp/api_views.py`); interactive
+**What persists**: sessions (`data/sessions.sqlite`), build jobs
+(`data/precompute_jobs.sqlite`) and solver data (`data/*_info.csv`) are
+plain files in `data/`, so locally they survive a restart.
+
+**Logs** go to the console and to `autoWordle.<pid>.log` in the directory the
+server was started from (not `AUTOWORDLE_APP_ROOT`): one file per process,
+rotated at 5 MB with 5 backups (`.log.1`, ...), so each restart starts a new
+file. They're gitignored; delete old ones whenever you like.
+
+The API is served under `/api/app/...` (see [API](README.md#api)); interactive
 docs are available at `/docs` once the app is running.
+
+## Deploying on Render
+
+The public instance is a Render web service, without Docker:
+
+| Setting | Value |
+| --- | --- |
+| Build command | `pip install -U .` |
+| Start command | `uvicorn autoWordle.main:app --host 0.0.0.0 --port 10000` |
+| Python | 3.12 or later (Render reads it from the `PYTHON_VERSION` environment variable or a `.python-version` file) |
+
+The start command runs from the repository root, so `config.json` and
+`data/` are found without `AUTOWORDLE_APP_ROOT`. It runs a **single worker on
+purpose**: every worker holds its own copy of the word lists and solver data
+in memory, and the rate limiter is in-process, so more workers would cost
+memory and multiply the rate limits.
+
+**Nothing written at runtime survives a restart or a deploy**: Render's disk
+is ephemeral. Sessions are lost (a returning player lands back on the setup
+screen and starts a new game), and so is the solver data: the first Solve/Assisted game of a
+language/word length after a restart shows "Build solver data" again - a few
+seconds. Locally, all of it persists (see [Running the app](#running-the-app)).
+
+Render puts Cloudflare in front of every web service. Cloudflare sets the
+`CF-Connecting-IP` header to the real client address (and rejects requests
+that try to send their own), which is why `client_ip_header` defaults to it:
+rate limits apply per visitor instead of to Render's proxy address shared by
+everyone. Keep that value on Render; set it to `null` anywhere else.
+
+**Logs**: read them in Render's log stream (the console output). The
+`autoWordle.<pid>.log` files are written too, but on the ephemeral disk.
 
 ## config.json reference
 
-Validated by `autoWordle/app/schemas.py`'s `AppConfig` - an invalid or
-incomplete `config.json` fails fast at startup rather than falling back to
-silent defaults for a *required* key. The version number is deliberately
+Validated by `autoWordle/app/schemas.py`'s `AppConfig` at startup: a missing
+required key, a wrong type, an invalid value **or an unknown key** (e.g. a
+typo, or the removed `compute_best_opening`) stops the app with a validation
+error instead of being silently ignored. The version number is deliberately
 **not** here - it's read from installed package metadata instead (see
 [VERSION](README.md#version)).
 
 | Key | Type | Required? | Description |
 | --- | --- | --- | --- |
 | `service_id` | string | **Required** | Arbitrary identifier for this deployment/instance. Not read anywhere else in the app yet - reserved for future use (e.g. distinguishing instances in logs/metrics). |
-| `logging_level` | string | **Required** | Root logging level: `"DEBUG"`, `"INFO"`, `"WARNING"`, `"ERROR"`, or `"CRITICAL"` (see `app/logging_utils.py`). |
-| `data_folder` | string | **Required** | Path, relative to the app root, where word lists (`*.txt`) and generated solver/session data live, e.g. `"data/"`. |
-| `MAX_SESSIONS` | integer (> 0) | **Required** | Maximum concurrent game sessions before `POST /create_game_session` starts rejecting new ones. |
-| `SESSION_TTL_SECONDS` | integer (> 0) | **Required** | Inactivity timeout, in seconds, after which a session is garbage-collected (30 min in the shipped config). |
-| `DEFAULT_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `60`) | Per-client-IP request budget for the API as a whole (see [ARCHITECTURE](README.md#architecture)). |
-| `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `5`) | Stricter per-client-IP budget specifically for `POST /precompute`, since a build can run for minutes of real CPU time. |
-| `default_word_lengths` | list of integers | Optional (default `[5]`) | Word length(s) every language always gets a plain, `GAME_MODE_PLAY`-capable word list built for at startup, regardless of whether exhaustive solver data has been precomputed for that length yet. |
-| `use_compendium` | boolean | Optional (default `false`) | `false`: the solver computes patterns and entropy on the fly with numpy, and "Build solver data" only writes `<file>_<N>_info.csv`. `true`: the previous design (`autoWordle/legacy/`) - a per-language `<file>_<N>_compendium.sqlite` pattern cache is built alongside it (hundreds of MB to over 1 GB) and candidates are looked up there. |
+| `logging_level` | string | **Required** | Root logging level: `"DEBUG"`, `"INFO"`, `"WARNING"`, `"ERROR"`, or `"CRITICAL"` - anything else is refused. |
+| `data_folder` | string | **Required** | Path, relative to the app root, where word lists (`*.txt`, one per language) and generated solver/session data live, e.g. `"data/"`. |
+| `MAX_SESSIONS` | integer (> 0) | **Required** | Maximum number of stored game sessions (`200` in the shipped config). When full, creating a session evicts the least recently active one. |
+| `SESSION_TTL_SECONDS` | integer (> 0) | **Required** | Inactivity timeout, in seconds, after which a session is garbage-collected (`1800`, 30 min, in the shipped config). |
+| `DEFAULT_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `60`) | Per-client request budget for the API as a whole (see [ARCHITECTURE](README.md#architecture)). |
+| `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` | integer (> 0) | Optional (default `5`) | Stricter per-client budget for `POST /precompute`. |
+| `default_word_lengths` | list of integers | Optional (default `[5]`) | Word length(s) every language is always loaded for at startup (Play mode works right away), on top of any length that already has solver data; the setup screen offers these. Each must be within `min_word_length`..`max_word_length`, and **every** word list must have words of that length (`wordle.txt` only has 5-letter ones), or startup fails. |
+| `min_word_length` | integer | Optional (default `4`) | Shortest word length the API accepts (sessions, `/precompute`, `/precompute_progress`); anything outside the range gets `WORD_LENGTH_OUT_OF_RANGE`. |
+| `max_word_length` | integer (at most `19`) | Optional (default `8`) | Longest word length the API accepts. Must not be lower than `min_word_length`. The solver's cost grows fast with the length. |
+| `use_compendium` | boolean | Optional (default `false`) | `false`: the solver computes patterns and entropy on the fly with numpy, and "Build solver data" only writes `<list>_<N>_info.csv`. `true`: the previous design (`autoWordle/legacy/`) - a per-list `<list>_<N>_compendium.sqlite` pattern cache is built alongside it (about 100 MB to over 1 GB, minutes for the large dictionaries) and candidates are looked up there. |
+| `client_ip_header` | string or `null` | Optional (default `"CF-Connecting-IP"`) | Request header holding the real client address, for rate limiting. Only safe behind a proxy that sets it itself (Cloudflare, so Render); must be `null` anywhere else, or clients choose their own rate-limit key. `null` (or a request without the header) uses the TCP peer address. |
 
-Exhaustive solver data for a new language/length is always built via an
-explicit `POST /precompute` (or the "Build solver data" button), never
-automatically at startup - see
-[Regenerating solver data](#regenerating-solver-data-for-a-new-languageword-length).
+The shipped `config.json` sets every key explicitly, with the defaults above.
+
+## Building solver data
+
+Solve and Assisted need the solver data of the language/word length played:
+the ranking of every word of the list, saved as `data/<list>_<N>_info.csv`.
+It is **not shipped** with the repository (generated files are gitignored)
+and never built automatically at startup.
+
+The easiest way to build it is from the running app itself: picking
+Solve/Assisted for a language/word length that doesn't have it yet shows a
+"Build solver data" button on the setup screen, with a live progress bar -
+no command line needed. It takes about 0.2 s for `wordle.txt` at 5 letters
+and 2-3 s for `en.txt` at 6 letters.
+
+The same build from the command line, e.g. to prepare it ahead of time (run
+from the repository root, with the virtual environment activated; replace
+`<file>` and `<N>`):
+
+```bash
+python -c "from autoWordle.modules import helpers; helpers.LangLauncher('data/<file>.txt', compute_best_opening=True, word_length=<N>)"
+```
+
+This writes `data/<file>_<N>_info.csv` (and nothing else: the compendium is
+only built with `use_compendium` enabled, by the app). A running app uses it
+from the next request for that language/length, no restart needed; but the
+setup screen only lists a new length (one not in `default_word_lengths`) for
+that language after a restart.
 
 ## Running the tests
 
@@ -138,7 +239,17 @@ pytest
 ```
 
 Tests run against a tiny synthetic word list (`tests/data/mini.txt`) and never
-touch the real `data/` folder or its precomputed sidecar files.
+touch the real `data/` folder. Any warning fails the suite
+(`filterwarnings = ["error"]` in `pyproject.toml`), and the Starlette test
+client runs on `httpx2` (plain `httpx` is deprecated there). Besides the
+behaviour tests, convention tests hold every Python file of `autoWordle/`,
+`scripts/` and `tests/` to the project's rules:
+- `test_conventions.py`: complete Google docstrings (`Args`/`Returns`/`Raises`/`Yields`),
+  names imported from the module that defines them, no first-party dotted name
+  retyped as a string, no file over 500 lines;
+- `test_unused.py`: no dead code;
+- `test_duplication.py`: no duplicated logic, no function that only forwards a call;
+- `test_complexity.py`: no function above radon grade B.
 
 The quality checks, all configured in `pyproject.toml`:
 
@@ -148,32 +259,10 @@ ruff format --check .   # drop --check to reformat
 basedpyright
 pylint autoWordle tests scripts
 radon cc -s -n C autoWordle scripts   # prints any function above grade B
-vulture --min-confidence 80 --ignore-names cls autoWordle scripts   # below 80%: framework-used names
+vulture --min-confidence 80 --ignore-names cls autoWordle scripts | grep -v "unused import"
 ```
 
-## Regenerating solver data for a new language/word length
-
-The repository ships with precomputed exhaustive solver data
-(`data/wordle_5_compendium.sqlite` + `data/wordle_5_info.csv`) for the
-bundled 5-letter `wordle.txt` answer list only - that's what powers the
-"best opening word" suggestion and `GAME_MODE_SOLVE`/`GAME_MODE_ASSISTED`.
-`en.txt`/`fr.txt` are large general dictionaries meant for `GAME_MODE_PLAY`
-only; computing exhaustive data for them is `O(n**2)` in the word count and
-deliberately **not** triggered automatically (it would mean several minutes
-and multiple gigabytes of RAM on first boot for a dictionary that size).
-
-The easiest way to build it is from the running app itself: picking
-Solve/Assisted for a language/word length that doesn't have it yet shows a
-"Build solver data" button on the setup screen, with a live progress bar -
-no command line needed.
-
-The CLI below runs the same underlying build - useful for scripting, or for
-precomputing ahead of time without opening a browser. Run it once per
-word list/length (slow the first time, then cached on disk):
-
-```bash
-python -c "from autoWordle.modules import helpers; helpers.LangLauncher('data/<file>.txt', compute_best_opening=True, word_length=<N>)"
-```
-
-This produces `data/<file>_<N>_compendium.sqlite` and `data/<file>_<N>_info.csv`;
-once present, the app picks them up automatically on the next start.
+Each prints nothing (or a clean summary) when everything passes. `vulture`'s
+"unused import" lines are filtered out because it can't see names used only
+in quoted annotations (`if TYPE_CHECKING:` imports); unused imports are
+`ruff`'s job.

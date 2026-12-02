@@ -240,9 +240,9 @@ def init_lang_app_data(
     data is always a deliberate, explicit act (`POST /precompute`, the "Build
     solver data" button, or the CLI command in INSTALL.md) - never triggered
     just by finding a language at startup, which would otherwise silently
-    make *every* language eagerly precompute on first boot - fine for a small
-    curated answer list, but multi-minute and multi-gigabyte for a large
-    dictionary that was never meant to get it.
+    make *every* language eagerly precompute on first boot - seconds per
+    language with the on-the-fly solver, but minutes and up to gigabytes of
+    disk per language with `use_compendium`.
 
     Args:
         lang_files (list[pathlib.Path]): Plain word list files (one language each).

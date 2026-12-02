@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Core pattern/candidate-pool algorithms: pattern computation and elimination suggestions.
 
-Entropy ranking and its `ProcessPoolExecutor` parallelization live in the
-companion `entropy` module instead - a distinct concern (statistics +
-multiprocessing) from the pattern/pool logic here.
+Entropy ranking lives in `solver` (on the fly, with numpy), or in
+`legacy.entropy` for the compendium path - a distinct concern from the
+pattern/pool logic here.
 
 @author: Luraminaki
 @rules: https://en.wikipedia.org/wiki/Wordle
