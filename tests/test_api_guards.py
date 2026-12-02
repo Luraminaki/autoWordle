@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from autoWordle import main
 from autoWordle.app import models, rate_limiter
 from autoWordle.modules import statics
-from autoWordle.webapp import api_schemas, app_state
+from autoWordle.webapp import api_schemas, api_views, app_state
 from tests.api_support import (
     ACTIVE_GAMES_URL,
     CREATE_URL,
@@ -43,16 +43,14 @@ SHORT_PATTERN = "🟩🟩🟩🟩"
 CLIENT_A = "203.0.113.1"
 #: Another client address.
 CLIENT_B = "203.0.113.2"
-#: Name of the proxy-set client address header (the config default).
-CLIENT_IP_HEADER = "CF-Connecting-IP"
+#: A client-controlled forwarding header the rate limiter must never trust.
+FORWARDED_FOR_HEADER = "X-Forwarded-For"
 #: A proxy header value that isn't an IP address (a client sending its own header).
 NOT_AN_ADDRESS = "x" * 64
 #: An origin other than the app's own, as a cross-site page would send.
 FOREIGN_ORIGIN = "https://evil.example"
 #: A budget of one request: the second one in a window is refused.
 ONE_REQUEST = 1
-#: Detail of the rate limiter's 429 (`api_views._rate_limit`).
-TOO_MANY_REQUESTS = "Too many requests - please slow down and try again shortly."
 #: Raised by the stand-in that makes a route crash; must never reach the client.
 SECRET_DETAIL = "secret detail"
 
@@ -68,6 +66,20 @@ def _limit_to_one_request(state: app_state.AppState, monkeypatch: pytest.MonkeyP
         limit=ONE_REQUEST, window_seconds=app_state.RATE_LIMIT_WINDOW_SECONDS
     )
     monkeypatch.setattr(state, "default_rate_limiter", limiter)
+
+
+def _proxy_header(state: app_state.AppState) -> str:
+    """Name the proxy-set client address header the started app trusts (its config default).
+
+    Args:
+        state (app_state.AppState): The started app's state.
+
+    Returns:
+        str: The header name.
+    """
+    header = state.app_sources.config.client_ip_header
+    assert header is not None
+    return header
 
 
 def test_create_refuses_an_out_of_range_word_length(client: TestClient) -> None:
@@ -271,11 +283,12 @@ def test_rate_limit_keys_on_the_proxy_client_header(
 ) -> None:
     """Behind the proxy, two clients have separate budgets; a forged X-Forwarded-For has none."""
     _limit_to_one_request(state, monkeypatch)
+    proxy_header = _proxy_header(state)
 
-    first = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: CLIENT_A})
-    other_client = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: CLIENT_B})
+    first = client.get(VERSION_URL, headers={proxy_header: CLIENT_A})
+    other_client = client.get(VERSION_URL, headers={proxy_header: CLIENT_B})
     spoofed = client.get(
-        VERSION_URL, headers={CLIENT_IP_HEADER: CLIENT_A, "X-Forwarded-For": CLIENT_B}
+        VERSION_URL, headers={proxy_header: CLIENT_A, FORWARDED_FOR_HEADER: CLIENT_B}
     )
 
     assert [first.status_code, other_client.status_code, spoofed.status_code] == [200, 200, 429]
@@ -286,9 +299,10 @@ def test_rate_limit_ignores_a_proxy_header_that_is_not_an_address(
 ) -> None:
     """Values that aren't IP addresses can't each open a budget: they share the peer's."""
     _limit_to_one_request(state, monkeypatch)
+    proxy_header = _proxy_header(state)
 
-    first = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: NOT_AN_ADDRESS})
-    second = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: NOT_AN_ADDRESS * 2})
+    first = client.get(VERSION_URL, headers={proxy_header: NOT_AN_ADDRESS})
+    second = client.get(VERSION_URL, headers={proxy_header: NOT_AN_ADDRESS * 2})
 
     assert [first.status_code, second.status_code] == [200, 429]
 
@@ -299,8 +313,8 @@ def test_rate_limit_falls_back_to_the_peer_without_the_header(
     """Without the proxy header, every forged X-Forwarded-For shares the peer's budget."""
     _limit_to_one_request(state, monkeypatch)
 
-    first = client.get(VERSION_URL, headers={"X-Forwarded-For": CLIENT_A})
-    second = client.get(VERSION_URL, headers={"X-Forwarded-For": CLIENT_B})
+    first = client.get(VERSION_URL, headers={FORWARDED_FOR_HEADER: CLIENT_A})
+    second = client.get(VERSION_URL, headers={FORWARDED_FOR_HEADER: CLIENT_B})
 
     assert [first.status_code, second.status_code] == [200, 429]
 
@@ -315,7 +329,7 @@ def test_default_rate_limit_refuses_with_429_and_a_detail(
     refused = client.post(SESSION_STATS_URL, json={"session_uuid": UNKNOWN_UUID})
 
     assert refused.status_code == 429
-    assert refused.json() == {"detail": TOO_MANY_REQUESTS}
+    assert refused.json() == {"detail": api_views.TOO_MANY_REQUESTS_DETAIL}
 
 
 def test_precompute_rate_limit_is_stricter_and_separate(
@@ -332,7 +346,7 @@ def test_precompute_rate_limit_is_stricter_and_separate(
     other_route = client.get(VERSION_URL)
 
     assert [first.status_code, second.status_code, other_route.status_code] == [200, 429, 200]
-    assert second.json() == {"detail": TOO_MANY_REQUESTS}
+    assert second.json() == {"detail": api_views.TOO_MANY_REQUESTS_DETAIL}
 
 
 @pytest.mark.parametrize(

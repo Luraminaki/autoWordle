@@ -29,6 +29,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: `detail` of the 429 a rate-limited request gets (the frontend shows it as is).
+TOO_MANY_REQUESTS_DETAIL = "Too many requests - please slow down and try again shortly."
+
 #: The application state, injected into a route by naming a parameter with this type.
 StateDep = Annotated[app_state.AppState, Depends(app_state.get_state)]
 
@@ -87,9 +90,7 @@ def _rate_limit(
         HTTPException: 429, when the client is over the limit.
     """
     if not limiter.allow(_client_key(request, config.client_ip_header)):
-        raise HTTPException(
-            status_code=429, detail="Too many requests - please slow down and try again shortly."
-        )
+        raise HTTPException(status_code=429, detail=TOO_MANY_REQUESTS_DETAIL)
 
 
 def rate_limit_default(request: Request, state: StateDep) -> None:
