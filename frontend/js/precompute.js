@@ -20,14 +20,20 @@ export function formatEta(seconds) {
 
 // The error a stream event ends the build with, or null when the build goes on (or is done).
 function streamFailure(payload) {
-  if (payload.status === SSE_JOB_NOT_FOUND) return 'Precompute job not found';
+  if (payload.status === SSE_JOB_NOT_FOUND) return 'The build was lost (the server restarted?) - build again';
   if (payload.status === SSE_STREAM_ERROR) {
-    return payload.error ? errorMessage(payload.error) : 'Precompute progress stream failed';
+    return payload.error ? errorMessage(payload.error) : "The build's progress couldn't be followed - try again";
   }
   if (payload.status === PrecomputeStatus.FAILED) {
-    return payload.error ? errorMessage(payload.error) : 'Precompute job failed';
+    return payload.error ? errorMessage(payload.error) : 'Building the solver data failed';
   }
   return null;
+}
+
+// "45% ~30s left"; just "0%" until some work is done (no estimate yet worth showing).
+function progressText(fractionDone, etaSeconds) {
+  const pct = Math.round((fractionDone || 0) * 100);
+  return fractionDone > 0 ? `${pct}% ${formatEta(etaSeconds)}`.trimEnd() : `${pct}%`;
 }
 
 function showQueued(payload, fillEl, statusEl) {
@@ -46,16 +52,14 @@ function showQueued(payload, fillEl, statusEl) {
     return;
   }
   const { lang: currentLang, word_length: currentWordLength, fraction_done, eta_seconds } = payload.current_job;
-  const pct = Math.round((fraction_done || 0) * 100);
-  fillEl.style.width = `${pct}%`;
+  fillEl.style.width = `${Math.round((fraction_done || 0) * 100)}%`;
   statusEl.textContent =
-    `Queued${position} - currently building ${currentLang}/${currentWordLength}: ${pct}% ${formatEta(eta_seconds)}`;
+    `Queued${position} - currently building ${currentLang}/${currentWordLength}: ${progressText(fraction_done, eta_seconds)}`;
 }
 
 function showRunning(payload, fillEl, statusEl) {
-  const pct = Math.round((payload.fraction_done || 0) * 100);
-  fillEl.style.width = `${pct}%`;
-  statusEl.textContent = `Running - ${pct}% ${formatEta(payload.eta_seconds)}`;
+  fillEl.style.width = `${Math.round((payload.fraction_done || 0) * 100)}%`;
+  statusEl.textContent = `Running - ${progressText(payload.fraction_done, payload.eta_seconds)}`;
 }
 
 // Drives the progress widgets off one stream event; closes the stream once the build ended.
@@ -63,9 +67,9 @@ function handleProgressEvent(source, event, { fillEl, statusEl, onDone, onError 
   let payload;
   try {
     payload = JSON.parse(event.data);
-  } catch (err) {
+  } catch {
     source.close();
-    onError(`Malformed precompute progress update: ${err.message}`);
+    onError('The server sent an unreadable progress update - try again');
     return;
   }
 
@@ -85,42 +89,75 @@ function handleProgressEvent(source, event, { fillEl, statusEl, onDone, onError 
   }
 }
 
-export async function runPrecompute(lang, wordLength, ui) {
-  const { barEl, fillEl, statusEl, onDone, onError } = ui;
-  let result;
-  try {
-    result = await requestPrecompute(lang, wordLength);
-  } catch (err) {
-    onError(err.message);
-    return;
-  }
-
-  barEl.hidden = false;
-  if (result.job_status === PrecomputeStatus.DONE) {
-    // The backend short-circuits a request for data that's already built
-    // (e.g. another tab/process finished it since this screen last
-    // refreshed) - no job was queued at all, so there's nothing to open an
-    // SSE connection for; doing so anyway would just get "not found".
-    fillEl.style.width = '100%';
-    statusEl.textContent = 'Already built';
-    onDone();
-    return;
-  }
-
-  fillEl.style.width = '0%';
-  statusEl.textContent = result.queue_position ? `Queued (position ${result.queue_position})...` : 'Starting...';
-
+// Follows the build's progress stream; `isClosed` tells when the caller stopped caring.
+function followProgress(lang, wordLength, ui, isClosed) {
   const source = new EventSource(precomputeProgressUrl(lang, wordLength));
-  source.onmessage = (event) => handleProgressEvent(source, event, ui);
+  source.onmessage = (event) => {
+    if (!isClosed()) handleProgressEvent(source, event, ui);
+  };
   source.onerror = () => {
+    if (isClosed()) return;
     // EventSource retries automatically on a transient drop (readyState
-    // becomes CONNECTING, not CLOSED) - the build itself keeps progressing
-    // server-side regardless of this one connection's state, so treating
-    // every blip as terminal would show a hard error for something that was
-    // about to recover on its own. Only CLOSED (the browser gave up, or this
-    // was a fatal client-side error) is an actual, unrecoverable failure.
-    if (source.readyState !== EventSource.CLOSED) return;
+    // CONNECTING, not CLOSED) - the build itself keeps progressing
+    // server-side regardless of this one connection's state, so only CLOSED
+    // (the browser gave up) is an actual, unrecoverable failure.
+    if (source.readyState !== EventSource.CLOSED) {
+      ui.statusEl.textContent = 'Connection to the server lost - reconnecting…';
+      return;
+    }
     source.close();
-    onError('Lost connection to the precompute progress stream');
+    ui.onError('Lost the connection to the server during the build - try again');
+  };
+  return source;
+}
+
+/**
+ * Ask for a build of `lang`/`wordLength` and drive `ui`'s progress widgets
+ * until it ends (`ui.onDone` / `ui.onError`).
+ *
+ * @param {string} lang Language.
+ * @param {number} wordLength Word length.
+ * @param {object} ui `barEl`, `fillEl`, `statusEl`, `onDone()` and `onError(message)`.
+ * @returns {{close: () => void, ready: Promise<void>}} `close` stops following the
+ *     build (the widgets and callbacks are left alone from then on; the build itself
+ *     goes on server-side); `ready` settles once the request is answered (and the
+ *     progress stream opened, if any).
+ */
+export function startPrecompute(lang, wordLength, ui) {
+  let closed = false;
+  let source = null;
+  const isClosed = () => closed;
+
+  const ready = (async () => {
+    let result;
+    try {
+      result = await requestPrecompute(lang, wordLength);
+    } catch (err) {
+      if (!closed) ui.onError(err.message);
+      return;
+    }
+    if (closed) return;
+
+    ui.barEl.hidden = false;
+    if (result.job_status === PrecomputeStatus.DONE) {
+      // The backend short-circuits a request for data that's already built
+      // (e.g. another tab/process finished it since this screen last
+      // refreshed) - no job was queued, so there's no stream to follow.
+      ui.fillEl.style.width = '100%';
+      ui.statusEl.textContent = 'Already built';
+      ui.onDone();
+      return;
+    }
+    ui.fillEl.style.width = '0%';
+    ui.statusEl.textContent = result.queue_position ? `Queued (position ${result.queue_position})...` : 'Starting...';
+    source = followProgress(lang, wordLength, ui, isClosed);
+  })();
+
+  return {
+    close() {
+      closed = true;
+      if (source) source.close();
+    },
+    ready,
   };
 }

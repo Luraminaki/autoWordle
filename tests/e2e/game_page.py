@@ -4,19 +4,43 @@ The selectors are the element ids of `frontend/index.html` and the classes the f
 modules set: a renamed one fails the tests that use it.
 """
 
+import pathlib
 import re
 from typing import TYPE_CHECKING
 
 from playwright.sync_api import expect
 
+from autoWordle import main
 from autoWordle.modules import statics
 from autoWordle.webapp import api_schemas
-from tests.api_support import WORD_TO_GUESS_URL
+from tests.api_support import DELETE_URL, WORD_TO_GUESS_URL
 from tests.support import LANG, MINI_WORDS_FILE, WORD_LENGTH
 
 if TYPE_CHECKING:
     from playwright.sync_api import Locator, Page
 
+#: The frontend's JavaScript modules, read for the constants the tests share with them.
+JS_DIR = pathlib.Path(__file__).resolve().parents[2] / main.FRONTEND_DIR / "js"
+
+
+def _js_string_constant(module: str, name: str) -> str:
+    """Read a string constant a frontend module exports, so a test never retypes it.
+
+    Args:
+        module (str): The module's file name.
+        name (str): The constant.
+
+    Returns:
+        str: Its value.
+    """
+    source = (JS_DIR / module).read_text(encoding="utf-8")
+    found = re.search(rf"^export const {name} = '([^']*)';$", source, re.MULTILINE)
+    assert found is not None, f"{module} exports no string {name}"
+    return found.group(1)
+
+
+#: localStorage key of the stored session (`storage.js`).
+SESSION_KEY = _js_string_constant("storage.js", "SESSION_KEY")
 #: The setup screen and its controls.
 SETUP_SCREEN = "#screen-setup"
 SETUP_LANG = "#setup-lang"
@@ -24,6 +48,13 @@ SETUP_LENGTH = "#setup-length"
 SETUP_MODE = "#setup-mode"
 SETUP_TRIES = "#setup-tries"
 SETUP_START = "#setup-start"
+SETUP_ERROR = "#setup-error"
+SETUP_RETRY = "#setup-retry"
+SETUP_NOTICE = "#setup-notice"
+BUILD_BUTTON = "#precompute-start"
+BUILD_STATUS = "#precompute-status"
+RESUME_PANEL = "#resume-panel"
+RESUME_FIELD = "#resume-uuid"
 #: The installed version, shown in the header.
 VERSION_BADGE = "#meta-version"
 #: The Play/Assisted game screen and what the tests read on it.
@@ -35,6 +66,20 @@ BOARD_ROWS = "#board .board-row"
 TILE = ".tile"
 KEY = "#keyboard .key"
 TOAST = "#toast"
+RESET = "#game-reset"
+LAYOUT_TOGGLE = "#game-keyboard-layout"
+HINTS_PANEL = "#hints-panel"
+#: A label/value row of a hints panel.
+HINTS_ROW = ".hints-row"
+#: The Solve screen and what the tests use on it.
+SOLVE_SCREEN = "#screen-solve"
+SOLVE_LETTER = ".solve-letter"
+PATTERN_TILE = ".pattern-tile"
+SOLVE_HISTORY_ROWS = "#solve-history .solve-history-row"
+#: The header's "?" button and the modal it opens.
+HELP_TOGGLE = "#help-toggle"
+HELP_OVERLAY = "#help-modal-overlay"
+HELP_CLOSE = "#help-modal-close"
 #: Prefix of the class a tile or key gets for its feedback, followed by the status digit.
 STATUS_CLASS_PREFIX = "status-"
 #: Tries a game allows when the setup screen's default is kept.
@@ -44,6 +89,15 @@ DEFAULT_MAX_TRIES = 6
 #: letter the other has, to check that a repeated letter is colored per copy.
 PAIR_LANG = "pair"
 PAIR_WORDS = ("eerie", "lever")
+#: A third list, of 8-letter words only: a length outside `default_word_lengths`, not loaded
+#: at startup and without solver data, for the widest board and the "Build solver data" button.
+LONG_LANG = "long"
+LONG_WORDS = ("absolute", "abstract", "academic", "accident")
+LONG_WORD_LENGTH = 8
+#: A fourth list, of 6-letter words, never built: for a build the test walks away from.
+SPARE_LANG = "spare"
+SPARE_WORDS = ("planet", "garden", "silver")
+SPARE_WORD_LENGTH = 6
 #: True once every CSS animation of the page (tile flips, the winning row's pop) has ended. The
 #: flips keep their last frame (`forwards`), so they stay listed, finished, after they end.
 _NO_ANIMATION_RUNNING = "() => document.getAnimations().every((a) => a.playState === 'finished')"
@@ -60,25 +114,75 @@ def open_app(page: "Page", url: str) -> None:
     expect(page.locator(f"{SETUP_LANG} option[value='{LANG}']")).to_have_count(1)
 
 
-def start_game(page: "Page", max_tries: int = DEFAULT_MAX_TRIES, lang: str = LANG) -> str:
-    """Start a Play game from the setup screen.
+def choose(
+    page: "Page",
+    lang: str = LANG,
+    mode: statics.GameMode = statics.GameMode.GAME_MODE_PLAY,
+    word_length: int = WORD_LENGTH,
+) -> None:
+    """Pick a word list, word length and mode on the setup screen.
+
+    Args:
+        page (Page): The page, on the setup screen.
+        lang (str): Word list.
+        mode (statics.GameMode): Game mode.
+        word_length (int): Word length.
+    """
+    _ = page.locator(SETUP_LANG).select_option(lang)
+    _ = page.locator(SETUP_LENGTH).select_option(str(word_length))
+    _ = page.locator(SETUP_MODE).select_option(mode.value)
+
+
+def start_game(
+    page: "Page",
+    max_tries: int = DEFAULT_MAX_TRIES,
+    lang: str = LANG,
+    mode: statics.GameMode = statics.GameMode.GAME_MODE_PLAY,
+    word_length: int = WORD_LENGTH,
+) -> str:
+    """Start a Play or Assisted game from the setup screen.
 
     Args:
         page (Page): The page, on the setup screen.
         max_tries (int): Tries the game allows.
         lang (str): Word list to play on.
+        mode (statics.GameMode): Play or Assisted.
+        word_length (int): Word length.
 
     Returns:
         str: The new session's UUID, as the game screen shows it.
     """
-    _ = page.locator(SETUP_LANG).select_option(lang)
-    _ = page.locator(SETUP_LENGTH).select_option(str(WORD_LENGTH))
-    _ = page.locator(SETUP_MODE).select_option(statics.GameMode.GAME_MODE_PLAY.value)
+    choose(page, lang, mode, word_length)
     page.locator(SETUP_TRIES).fill(str(max_tries))
     page.locator(SETUP_START).click()
     expect(page.locator(GAME_SCREEN)).to_be_visible()
     expect(page.locator(TRIES_BADGE)).to_have_text(f"0/{max_tries}")
     return page.locator(SESSION_ID).inner_text()
+
+
+def delete_session(page: "Page", session_uuid: str) -> None:
+    """Delete a session behind the page's back, as another tab's New Game would.
+
+    Args:
+        page (Page): The page, whose request context shares the server.
+        session_uuid (str): The session.
+    """
+    url = page.url.rstrip("/") + DELETE_URL
+    _ = page.request.post(
+        url, data=api_schemas.DeleteGameSessionRequest(session_uuid=session_uuid).model_dump()
+    )
+
+
+def api_route(url: str) -> str:
+    """Glob matching one API route, for `page.route`.
+
+    Args:
+        url (str): The route's path (`tests.api_support`'s `*_URL`).
+
+    Returns:
+        str: The glob, query string included.
+    """
+    return f"**{url}*"
 
 
 def answer_of(page: "Page", session_uuid: str) -> str:
@@ -180,3 +284,44 @@ def key(page: "Page", letter: str) -> "Locator":
         Locator: Its key.
     """
     return page.locator(KEY).filter(has_text=re.compile(rf"^{re.escape(letter)}$"))
+
+
+def stored_session(page: "Page") -> str | None:
+    """Read the stored session entry, as the page left it.
+
+    Args:
+        page (Page): The page.
+
+    Returns:
+        str | None: The raw entry, or None when there is none.
+    """
+    return page.evaluate("(key) => localStorage.getItem(key)", SESSION_KEY)
+
+
+def store_session(page: "Page", entry: str) -> None:
+    """Plant a raw stored session entry, as an older version or a corrupt storage left it.
+
+    Args:
+        page (Page): The page.
+        entry (str): The raw entry.
+    """
+    page.evaluate("([key, entry]) => localStorage.setItem(key, entry)", [SESSION_KEY, entry])
+
+
+class Collector[T]:
+    """A Playwright handler keeping what it's given: routes held back, requests seen.
+
+    Playwright refuses a builtin method such as `list.append` as a handler: this is one.
+    """
+
+    def __init__(self) -> None:
+        """Start empty."""
+        self.items: list[T] = []
+
+    def __call__(self, item: T) -> None:
+        """Keep one more item.
+
+        Args:
+            item (T): What the page handed over.
+        """
+        self.items.append(item)

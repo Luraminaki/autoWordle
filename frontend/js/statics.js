@@ -21,6 +21,21 @@ export const StatusFunction = {
   DONE: 'DONE',
 };
 
+// The backend error codes (statics.ErrorCode) the screens react to beyond showing
+// their sentence; api.js has the sentence of every code.
+export const ErrorCode = {
+  SESSION_NOT_FOUND: 'SESSION_NOT_FOUND',
+  SESSION_CONFLICT: 'SESSION_CONFLICT',
+  NO_TRIES_REMAINING: 'NO_TRIES_REMAINING',
+  SUBMIT_IN_SOLVE_MODE: 'SUBMIT_IN_SOLVE_MODE',
+  INVALID_WORD: 'INVALID_WORD',
+};
+
+// Bounds of a game's tries: webapp/api_schemas.py's MAX_TRIES_LIMIT (a test keeps
+// them equal) and its request default.
+export const MAX_TRIES_LIMIT = 50;
+export const DEFAULT_MAX_TRIES = 6;
+
 const MODE_PREFIX = 'GAME_MODE_';
 
 export function formatModeLabel(value) {

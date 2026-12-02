@@ -5,7 +5,7 @@ import { beforeEach, test } from 'node:test';
 import { FakeElement, descendants, installFakeDom, textsOfClass } from './support/fake_dom.mjs';
 
 installFakeDom();
-const { renderHints } = await import('../../frontend/js/hints.js');
+const { renderHints, showHintsMessage } = await import('../../frontend/js/hints.js');
 
 // Candidate words the panel lists before folding the rest into a "+N more" chip.
 const CANDIDATES_SHOWN = 12;
@@ -83,7 +83,7 @@ test('the summary rows show the pool size, the information and the best guess', 
   assert.equal(panel.hidden, false);
   assert.deepEqual(rows(panel), [
     'Candidates remaining: 2',
-    'Information gained so far: 4.57 bits',
+    'Uncertainty left: 4.57 bits',
     'Best next guess: slate (5.12 bits)',
   ]);
 });
@@ -130,11 +130,19 @@ test('long suggestion lists are cut per rank, the rest counted in a last chip', 
 test('empty sections and a missing best guess are left out', () => {
   renderHints(panel, guessStats({ pool_words: [], best_guess: null, pool_letters: [], elimination_suggestions: {} }));
   assert.deepEqual(headings(panel), ['Solver hints']);
-  assert.deepEqual(rows(panel), ['Candidates remaining: 0', 'Information gained so far: 4.57 bits']);
+  assert.deepEqual(rows(panel), ['Candidates remaining: 0', 'Uncertainty left: 4.57 bits']);
 });
 
 test('a new render replaces the previous one', () => {
   renderHints(panel, guessStats());
   renderHints(panel, guessStats({ pool_words: [], best_guess: null, pool_letters: [], elimination_suggestions: {} }));
   assert.deepEqual(headings(panel), ['Solver hints']);
+});
+
+test('a message shows the panel with only its heading and the sentence', () => {
+  renderHints(panel, guessStats());
+  showHintsMessage(panel, 'Loading hints…');
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(headings(panel), ['Solver hints']);
+  assert.deepEqual(textsOfClass(panel, 'hint-text'), ['Loading hints…']);
 });

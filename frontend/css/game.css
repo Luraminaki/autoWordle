@@ -1,0 +1,262 @@
+/* Play/Assisted screen (and what Solve shares with it): toolbar, session ID,
+   the board's tiles and the on-screen keyboard. */
+
+#screen-game,
+#screen-solve {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* Tiles fit the screen whatever the word length: board.js/solve.js set
+   --word-length; a tile is 52px at most, smaller when a row of them (and
+   their gaps) wouldn't fit between main's 1rem side paddings. */
+#board,
+#screen-solve {
+  --tile-gap: 5px;
+  --tile-size: min(
+    52px,
+    calc((100vw - 2rem - (var(--word-length, 5) - 1) * var(--tile-gap)) / var(--word-length, 5))
+  );
+}
+
+.game-toolbar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.game-toolbar .badges {
+  display: flex;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+  flex-wrap: wrap;
+}
+
+.game-toolbar .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.session-id-row {
+  width: 100%;
+  margin-top: 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.session-id-row code {
+  font-family: monospace;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.15rem 0.4rem;
+  color: var(--fg);
+  user-select: all;
+  /* A UUID is wider than a 320px phone: let it wrap rather than widen the page. */
+  overflow-wrap: anywhere;
+}
+
+.session-id-row button {
+  padding: 0.25rem 0.6rem;
+  min-height: 0;
+  font-size: 0.75rem;
+}
+
+/* ---------------------------------------------------------------- board */
+
+#board {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tile-gap);
+}
+
+.board-row {
+  display: flex;
+  gap: var(--tile-gap);
+}
+
+.board-row.shake {
+  animation: shake 0.5s;
+}
+
+.tile {
+  width: var(--tile-size);
+  height: var(--tile-size);
+  border: 2px solid var(--border);
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(var(--tile-size) * 0.5);
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--fg);
+}
+
+.tile.filled {
+  border-color: var(--border-strong);
+}
+
+.tile.reveal {
+  animation: flip calc(var(--tile-reveal-ms) * 1ms) ease forwards;
+}
+
+.tile.status-1 {
+  background: var(--tile-miss);
+  border-color: var(--tile-miss);
+  color: var(--tile-fg);
+}
+
+.tile.status-2 {
+  background: var(--tile-misplaced);
+  border-color: var(--tile-misplaced);
+  color: var(--tile-fg);
+}
+
+.tile.status-3 {
+  background: var(--tile-exact);
+  border-color: var(--tile-exact);
+  color: var(--tile-fg);
+}
+
+.tile.win-pop {
+  animation: pop 0.3s ease;
+}
+
+@keyframes shake {
+  10%,
+  90% {
+    transform: translateX(-2px);
+  }
+  20%,
+  80% {
+    transform: translateX(4px);
+  }
+  30%,
+  50%,
+  70% {
+    transform: translateX(-8px);
+  }
+  40%,
+  60% {
+    transform: translateX(8px);
+  }
+}
+
+@keyframes flip {
+  0% {
+    transform: rotateX(0deg);
+  }
+  50% {
+    transform: rotateX(90deg);
+  }
+  100% {
+    transform: rotateX(0deg);
+  }
+}
+
+@keyframes pop {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* ---------------------------------------------------------------- keyboard */
+
+#keyboard {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 500px;
+}
+
+.keyboard-row {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+}
+
+.key {
+  flex: 1;
+  min-width: 0;
+  max-width: 42px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: var(--key-bg);
+  color: var(--key-fg);
+  border: none;
+  /* Large text (bold, over 18.66px), so 3:1 is enough for every key color. */
+  font-size: 1.2rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 0;
+  transition: transform 0.1s ease, filter 0.1s ease;
+}
+
+.key.pressed {
+  transform: scale(0.9);
+  filter: brightness(0.85);
+}
+
+/* Enter and Backspace never take a status color: their dark-on-light label can be small. */
+.key.wide {
+  flex: 1.5;
+  max-width: 62px;
+  font-size: 0.7rem;
+}
+
+.key.status-1 {
+  background: var(--tile-miss);
+  color: var(--tile-fg);
+}
+
+.key.status-2 {
+  background: var(--tile-misplaced);
+  color: var(--tile-fg);
+}
+
+.key.status-3 {
+  background: var(--tile-exact);
+  color: var(--tile-fg);
+}
+
+@media (max-width: 420px) {
+  .game-toolbar .actions button {
+    padding: 0.5rem 0.7rem;
+  }
+
+  .key.wide {
+    font-size: 0.6rem;
+  }
+
+  .key {
+    height: 44px;
+  }
+
+  .keyboard-row {
+    gap: 3px;
+  }
+}

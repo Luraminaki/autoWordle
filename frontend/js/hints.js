@@ -39,23 +39,29 @@ function chip(text) {
   return el;
 }
 
-// One chip per `{word: information}` entry, up to `limit`, then a "+N more" chip for the rest.
-function wordChips(entries, limit) {
+// A wrapping row of chips, one per text.
+function chipList(texts) {
   const chips = document.createElement('div');
   chips.className = 'chip-list';
-  for (const entry of entries.slice(0, limit)) {
-    const { word, information } = firstEntry(entry);
-    const wordChip = chip(word);
-    wordChip.title = `${information.toFixed(2)} bits`;
-    chips.appendChild(wordChip);
-  }
-  if (entries.length > limit) chips.appendChild(chip(`+${entries.length - limit} more`));
+  chips.append(...texts.map(chip));
+  return chips;
+}
+
+// One chip per `{word: information}` entry, up to `limit`, then a "+N more" chip for the rest.
+function wordChips(entries, limit) {
+  const shown = entries.slice(0, limit).map(firstEntry);
+  const more = entries.length > limit ? [`+${entries.length - limit} more`] : [];
+  const chips = chipList([...shown.map(({ word }) => word), ...more]);
+  shown.forEach(({ information }, i) => {
+    chips.children[i].title = `${information.toFixed(2)} bits`;
+  });
   return chips;
 }
 
 function addSummary(container, guessStats) {
   addHintsRow(container, 'Candidates remaining', String(guessStats.pool_words.length));
-  addHintsRow(container, 'Information gained so far', `${guessStats.information.toFixed(2)} bits`);
+  // log2 of the candidates left: 0 once the answer is known, lower is better.
+  addHintsRow(container, 'Uncertainty left', `${guessStats.information.toFixed(2)} bits`);
 
   if (guessStats.best_guess) {
     const { word, information } = firstEntry(guessStats.best_guess);
@@ -67,13 +73,12 @@ function addLetters(container, guessStats) {
   if (!guessStats.pool_letters.length) return;
   addHeading(container, 'h4', 'Letters still possible');
 
-  const chips = document.createElement('div');
-  chips.className = 'chip-list';
-  for (const letter of guessStats.pool_letters) {
+  // "×N": some candidates hold up to N copies of the letter.
+  const labels = guessStats.pool_letters.map((letter) => {
     const dupes = guessStats.pool_letters_dupes[letter];
-    chips.appendChild(chip(dupes > 1 ? `${letter} ×${dupes}` : letter));
-  }
-  container.appendChild(chips);
+    return dupes > 1 ? `${letter} ×${dupes}` : letter;
+  });
+  container.appendChild(chipList(labels));
 }
 
 function addCandidates(container, guessStats) {
@@ -94,6 +99,17 @@ function addEliminationSuggestions(container, guessStats) {
     group.appendChild(wordChips(guessStats.elimination_suggestions[rank], MAX_SUGGESTIONS_PER_RANK));
     container.appendChild(group);
   }
+}
+
+/** Show the panel with only a sentence under its heading (loading, or why there are no hints). */
+export function showHintsMessage(container, message) {
+  container.innerHTML = '';
+  container.hidden = false;
+  addHeading(container, 'h3', 'Solver hints');
+  const text = document.createElement('p');
+  text.className = 'hint-text';
+  text.textContent = message;
+  container.appendChild(text);
 }
 
 export function renderHints(container, guessStats) {

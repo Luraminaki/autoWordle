@@ -2,6 +2,21 @@
 // Node has no `document`; the modules that build elements (board, keyboard, hints) and those
 // that look one up at import time (announce, toast) run against this instead.
 
+/** Inline style stand-in: plain properties, plus custom properties set by name. */
+class FakeStyle {
+  constructor() {
+    this.custom = new Map();
+  }
+
+  setProperty(name, value) {
+    this.custom.set(name, String(value));
+  }
+
+  getPropertyValue(name) {
+    return this.custom.get(name) ?? '';
+  }
+}
+
 /** Element stand-in: children, classes, attributes, listeners and the plain properties used. */
 export class FakeElement {
   constructor(tagName) {
@@ -10,7 +25,9 @@ export class FakeElement {
     this.textContent = '';
     this.hidden = false;
     this.title = '';
-    this.style = {};
+    this.disabled = false;
+    this.value = '';
+    this.style = new FakeStyle();
     this.attributes = new Map();
     this.listeners = new Map();
     this.classes = new Set();
@@ -85,6 +102,7 @@ class FakeDocument extends FakeElement {
   constructor() {
     super('#document');
     this.documentElement = new FakeElement('html');
+    this.body = new FakeElement('body');
     this.byId = new Map();
   }
 
@@ -99,7 +117,8 @@ class FakeDocument extends FakeElement {
 }
 
 /**
- * Install the fake DOM as Node's globals; import the modules under test after this (dynamic
+ * Install the fake DOM as Node's globals (`document`, `window`, `getComputedStyle`,
+ * `requestAnimationFrame`); import the modules under test after this (dynamic
  * `import()`), since some of them read the DOM as soon as they load.
  *
  * @returns {FakeDocument} The installed document.
@@ -108,8 +127,9 @@ export function installFakeDom() {
   const document = new FakeDocument();
   globalThis.document = document;
   globalThis.window = globalThis;
-  // No stylesheet here: every CSS custom property reads as unset, as before the CSS loads.
-  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' });
+  // No stylesheet here: a CSS custom property reads as the root's inline value, unset
+  // unless a test sets it (`document.documentElement.style.setProperty(...)`).
+  globalThis.getComputedStyle = (element) => element.style;
   globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0);
   return document;
 }

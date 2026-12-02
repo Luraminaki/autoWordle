@@ -18,6 +18,7 @@ from tests.e2e.game_page import (
     PAIR_LANG,
     PAIR_WORDS,
     SESSION_ID,
+    SETUP_LANG,
     SETUP_LENGTH,
     SETUP_SCREEN,
     SETUP_START,
@@ -33,7 +34,7 @@ from tests.e2e.game_page import (
     type_word,
     wrong_words,
 )
-from tests.support import WORD_LENGTH
+from tests.support import LANG, WORD_LENGTH
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
@@ -54,6 +55,7 @@ def test_the_setup_screen_offers_the_word_list(app_page: "Page") -> None:
     """The setup screen shows the version and the mini list's length, ready to start."""
     expect(app_page.locator(SETUP_SCREEN)).to_be_visible()
     expect(app_page.locator(VERSION_BADGE)).to_have_text(f"v{paths.get_app_version()}")
+    _ = app_page.locator(SETUP_LANG).select_option(LANG)
     expect(app_page.locator(SETUP_LENGTH)).to_have_value(str(WORD_LENGTH))
     expect(app_page.locator(SETUP_START)).to_be_enabled()
 

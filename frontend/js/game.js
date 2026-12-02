@@ -1,13 +1,19 @@
 // Play/Assisted screen controller: wires board + keyboard [+ hints panel].
+//
+// Everything about the game on screen lives in one object, `game`. Showing
+// another game (a Reset, a resync) or leaving the screen replaces it, so any
+// request still in flight compares `game` to the object it started with and
+// drops its answer when they differ - it never draws on a newer game.
 
-import { submitGuess, getWordToGuess, getGuessStats, getInitialHints, resetGameSession, deleteGameSession, ApiError } from './api.js';
+import { submitGuess, getWordToGuess, resetGameSession, ApiError } from './api.js';
 import { createBoard } from './board.js';
 import { createKeyboard, KeyboardLayout } from './keyboard.js';
-import { renderHints } from './hints.js';
-import { GameMode, isWinningPattern, emojiToStatus, formatModeLabel } from './statics.js';
-import { saveSession, clearSession, getKeyboardLayout, setKeyboardLayout } from './storage.js';
+import { createHintsSync } from './hints_sync.js';
+import { ErrorCode, GameMode, isWinningPattern, emojiToStatus, formatModeLabel } from './statics.js';
+import { saveSessionId, getKeyboardLayout, setKeyboardLayout } from './storage.js';
 import { showToast } from './toast.js';
-import { copyToClipboard } from './clipboard.js';
+import { handleSessionError, resyncSession } from './session_errors.js';
+import { wireCopyButton, wireNewGameButton } from './session_actions.js';
 
 const el = {
   badgeMode: document.getElementById('game-badge-mode'),
@@ -24,29 +30,15 @@ const el = {
   hints: document.getElementById('hints-panel'),
 };
 
-let session = null;
-let board = null;
-let keyboard = null;
-let finished = false;
-let isSubmitting = false;
-let currentTries = 0;
-let onExit = null;
-// Bumped by showGame() every time it (re)initializes the board/keyboard/
-// session - handleEnter() captures the value in effect when it starts and
-// re-checks it after every await, so a guess submission still in flight when
-// the user hits Reset/New Game (which don't otherwise coordinate with it)
-// discards its stale result instead of writing into the freshly-reset or
-// brand-new game.
-let gameGeneration = 0;
-// Full guess history, kept in sync alongside board/keyboard state - needed to
-// replay key statuses onto a freshly-rebuilt keyboard when the layout toggle
-// swaps QWERTY<->AZERTY mid-game.
-let guessHistory = { words: [], patterns: [] };
+// The game on screen (see the top comment), or null off this screen.
+let game = null;
+// {onGone, onResync} from app.js: where a gone or out-of-date session leads.
+let navigation = null;
 
-function updateBadges() {
-  el.badgeMode.textContent = formatModeLabel(session.game_mode);
-  el.badgeLang.textContent = `${session.lang} · ${session.word_length} letters`;
-  el.badgeTries.textContent = `${currentTries}/${session.max_tries}`;
+function updateBadges(g) {
+  el.badgeMode.textContent = formatModeLabel(g.mode);
+  el.badgeLang.textContent = `${g.lang} · ${g.wordLength} letters`;
+  el.badgeTries.textContent = `${g.tries}/${g.maxTries}`;
 }
 
 function showBanner(kind, message) {
@@ -55,13 +47,9 @@ function showBanner(kind, message) {
   el.banner.textContent = message;
 }
 
-function hideBanner() {
-  el.banner.hidden = true;
-}
-
-function applyKeyStatuses(words, patterns) {
-  words.forEach((word, idx) => {
-    [...patterns[idx]].forEach((emoji, i) => keyboard.setKeyStatus(word[i], emojiToStatus(emoji)));
+function applyKeyStatuses(g) {
+  g.history.words.forEach((word, idx) => {
+    [...g.history.patterns[idx]].forEach((emoji, i) => g.keyboard.setKeyStatus(word[i], emojiToStatus(emoji)));
   });
 }
 
@@ -69,231 +57,204 @@ function updateKeyboardToggleLabel() {
   el.keyboardToggle.textContent = getKeyboardLayout() === KeyboardLayout.AZERTY ? 'AZERTY' : 'QWERTY';
 }
 
-function keyboardCallbacks() {
+function keyboardCallbacks(g) {
   return {
-    onLetter: (letter) => !finished && board.typeLetter(letter),
-    onEnter: handleEnter,
-    onBackspace: () => !finished && board.backspace(),
+    onLetter: (letter) => !g.finished && g.board.typeLetter(letter),
+    onEnter: () => handleEnter(g),
+    onBackspace: () => !g.finished && g.board.backspace(),
   };
 }
 
-async function showInitialHints(myGeneration) {
-  try {
-    const response = await getInitialHints(session.session_uuid);
-    if (myGeneration !== gameGeneration) return; // stale by the time the request resolved
-    renderHints(el.hints, response.guess_stats);
-  } catch (err) {
-    if (myGeneration !== gameGeneration) return;
-    renderHints(el.hints, null);
-    if (!(err instanceof ApiError)) showToast(`Could not load hints (${err.message})`);
+// The end of the game: the winning word, or the answer once the server tells it.
+async function showEndBanner(g, won, lastWord) {
+  if (won) {
+    showBanner('win', `You won! The word was ${lastWord.toUpperCase()}.`);
+    return;
   }
+  let message;
+  try {
+    const response = await getWordToGuess(g.uuid);
+    message = `Out of tries. The word was ${response.word.toUpperCase()}.`;
+  } catch (err) {
+    message = `Out of tries - the answer couldn't be fetched: ${err.message}`;
+  }
+  if (game === g) showBanner('lose', message);
 }
 
-async function updateHintsPanel(word, pattern, myGeneration) {
-  if (session.game_mode !== GameMode.ASSISTED) return;
-
-  try {
-    const response = await getGuessStats(session.session_uuid, word, pattern);
-    if (myGeneration !== gameGeneration) return; // stale by the time the request resolved
-    renderHints(el.hints, response.guess_stats);
-  } catch (err) {
-    if (myGeneration !== gameGeneration) return;
-    renderHints(el.hints, null);
-    // ApiError here just means "no hints for this guess" (a normal case,
-    // e.g. an empty candidate pool) - a network/timeout failure is a
-    // different situation the user should know about, not a silently
-    // blanked panel indistinguishable from that normal case.
-    if (!(err instanceof ApiError)) showToast(`Could not refresh hints (${err.message})`);
-  }
+function finish(g, won, lastWord) {
+  g.finished = true;
+  g.pendingEnter = false;
+  if (won) g.board.popWinningRow();
+  showEndBanner(g, won, lastWord);
 }
 
-async function handleEnter() {
-  // Guards against a double Enter (key repeat, fast double-click on the
-  // on-screen key) firing a second submitGuess while the first is still
-  // in flight - without this, two overlapping guesses could both resolve
-  // and desync currentTries from the board's actual row count.
-  if (finished || isSubmitting) return;
+// A refused guess: the session's problem (gone, changed elsewhere), or the word's.
+async function onSubmitError(g, err) {
+  g.pendingEnter = false;
+  g.board.returnGuess();
+  if (await handleSessionError(err, g.uuid, navigation)) return;
+  if (err instanceof ApiError && err.code === ErrorCode.INVALID_WORD) g.board.shakeCurrentRow();
+  showToast(err.message);
+}
 
-  if (!board.isCurrentRowFull()) {
-    board.shakeCurrentRow();
+// Flips the row, then records the guess everywhere it shows.
+async function revealGuess(g, word, pattern) {
+  const statuses = await g.board.commitGuess(word, pattern);
+  if (game !== g) return;
+  statuses.forEach((status, i) => g.keyboard.setKeyStatus(word[i], status));
+  g.history.words.push(word);
+  g.history.patterns.push(pattern);
+  g.tries += 1;
+  updateBadges(g);
+}
+
+async function submitCurrentRow(g) {
+  const word = g.board.takeGuess();
+  let response;
+  try {
+    response = await submitGuess(g.uuid, word);
+  } catch (err) {
+    if (game === g) await onSubmitError(g, err);
+    return;
+  }
+  if (game !== g) return;
+
+  // The server counts this guess: any other count means another tab played too.
+  if (response.current_tries !== g.tries + 1) {
+    await resyncSession(g.uuid, navigation, 'This game was played in another tab - showing where it is now');
+    return;
+  }
+
+  await revealGuess(g, word, response.pattern);
+  if (game !== g) return;
+  if (isWinningPattern(response.pattern)) finish(g, true, word);
+  else if (g.tries >= g.maxTries) finish(g, false, word);
+  // Not awaited: the next guess can go while the hints load (they queue in order).
+  if (g.hints) g.hints.sync(g.history);
+}
+
+// Enter while a guess is still being checked or flipped is kept, and runs
+// right after it - letters typed meanwhile already go to the next row (a
+// refused guess takes its row back, dropping them).
+async function handleEnter(g) {
+  if (g.finished) return;
+  if (g.busy) {
+    g.pendingEnter = true;
+    return;
+  }
+  if (!g.board.isCurrentRowFull()) {
+    g.board.shakeCurrentRow();
     showToast('Not enough letters');
     return;
   }
 
-  const myGeneration = gameGeneration;
-  isSubmitting = true;
+  g.busy = true;
   try {
-    const word = board.getCurrentGuess();
-    let response;
-    try {
-      response = await submitGuess(session.session_uuid, word);
-    } catch (err) {
-      if (myGeneration !== gameGeneration) return; // Reset/New Game ran while this was in flight - discard
-      // ApiError means the backend was reached and rejected the guess
-      // (invalid word, or no tries left) - that's the row's fault, shake it.
-      // Anything else (network/timeout) isn't the guess's fault.
-      if (err instanceof ApiError) board.shakeCurrentRow();
-      showToast(err.message);
-      return;
-    }
-
-    if (myGeneration !== gameGeneration) return;
-
-    const pattern = response.pattern;
-    const statuses = await board.commitGuess(word, pattern);
-    if (myGeneration !== gameGeneration) return;
-    statuses.forEach((status, i) => keyboard.setKeyStatus(word[i], status));
-    guessHistory.words.push(word);
-    guessHistory.patterns.push(pattern);
-    currentTries += 1;
-    updateBadges();
-
-    if (isWinningPattern(pattern)) {
-      finished = true;
-      board.popWinningRow();
-      showBanner('win', `You won! The word was ${word.toUpperCase()}.`);
-    } else if (currentTries >= session.max_tries) {
-      finished = true;
-      try {
-        const wordResponse = await getWordToGuess(session.session_uuid);
-        if (myGeneration !== gameGeneration) return;
-        showBanner('lose', `Out of tries. The word was ${(wordResponse.word || '?').toUpperCase()}.`);
-      } catch {
-        if (myGeneration !== gameGeneration) return;
-        showBanner('lose', 'Out of tries.');
-      }
-    }
-
-    await updateHintsPanel(word, pattern, myGeneration);
+    await submitCurrentRow(g);
   } finally {
-    // Don't clear the flag on behalf of a generation that's no longer
-    // current - the newer generation manages its own isSubmitting state
-    // (showGame() already reset it when it started).
-    if (myGeneration === gameGeneration) isSubmitting = false;
+    g.busy = false;
+  }
+  if (game === g && g.pendingEnter) {
+    g.pendingEnter = false;
+    await handleEnter(g);
   }
 }
 
-function isGameFinished(stats) {
-  if (stats.patterns.length && isWinningPattern(stats.patterns[stats.patterns.length - 1])) {
-    return { finished: true, won: true };
-  }
-  if (stats.current_tries >= stats.max_tries) {
-    return { finished: true, won: false };
-  }
-  return { finished: false, won: false };
+function endState(stats) {
+  const lastPattern = stats.patterns.at(-1);
+  if (lastPattern && isWinningPattern(lastPattern)) return { finished: true, won: true };
+  return { finished: stats.current_tries >= stats.max_tries, won: false };
 }
 
-export function mountGame({ onExit: exitCallback }) {
-  onExit = exitCallback;
-
-  el.reset.addEventListener('click', async () => {
-    el.reset.disabled = true;
-    try {
-      // reset_game_session returns the freshly-reset session_stats directly -
-      // no second round trip, so there's no window where the server has
-      // reset but the client doesn't know the new state yet.
-      const response = await resetGameSession(session.session_uuid, session.game_mode, session.max_tries);
-      await showGame(session, response.session_stats);
-    } catch (err) {
-      showToast(`Could not reset the game (${err.message}). Try again.`);
-    } finally {
-      el.reset.disabled = false;
-    }
-  });
-
-  el.newGame.addEventListener('click', async () => {
-    // Unlike Reset, this doesn't call showGame() (it navigates away to the
-    // setup screen instead) - bump the generation here too, or a guess
-    // submission still in flight would resume after this handler and act on
-    // now-destroyed/stale board/keyboard/session state.
-    gameGeneration += 1;
-    el.newGame.disabled = true;
-    try {
-      await deleteGameSession(session.session_uuid);
-    } catch {
-      // best-effort - fall through to local cleanup regardless
-    }
-    clearSession();
-    if (keyboard) keyboard.destroy();
-    el.newGame.disabled = false;
-    onExit();
-  });
-
-  el.keyboardToggle.addEventListener('click', () => {
-    const next = getKeyboardLayout() === KeyboardLayout.AZERTY ? KeyboardLayout.QWERTY : KeyboardLayout.AZERTY;
-    setKeyboardLayout(next);
-    updateKeyboardToggleLabel();
-
-    keyboard.destroy();
-    keyboard = createKeyboard(el.keyboard, keyboardCallbacks(), next);
-    applyKeyStatuses(guessHistory.words, guessHistory.patterns);
-  });
-
-  el.copySessionId.addEventListener('click', async () => {
-    try {
-      await copyToClipboard(session.session_uuid);
-      showToast('Session ID copied to clipboard');
-    } catch (err) {
-      showToast(`Could not copy (${err.message}) - select the ID text and copy it manually`);
-    }
-  });
+/** Stop the game on screen: drop its keyboard listener; late answers find it gone. */
+export function leaveGame() {
+  if (game) game.keyboard.destroy();
+  game = null;
 }
 
-export async function showGame(sessionInfo, stats) {
-  gameGeneration += 1;
-  const myGeneration = gameGeneration;
-  session = {
-    session_uuid: sessionInfo.session_uuid,
-    lang: stats.lang,
-    word_length: stats.word_length,
-    game_mode: stats.game_mode,
-    max_tries: stats.max_tries,
-  };
-  saveSession(session);
-  el.sessionId.textContent = session.session_uuid;
+async function resetGame() {
+  const g = game;
+  el.reset.disabled = true;
+  try {
+    // reset_game_session answers the reset session's stats: no second call.
+    const response = await resetGameSession(g.uuid, g.mode, g.maxTries);
+    if (game === g) showGame(response.session_stats);
+  } catch (err) {
+    if (game === g && !(await handleSessionError(err, g.uuid, navigation))) {
+      showToast(`Could not reset the game: ${err.message}`);
+    }
+  } finally {
+    el.reset.disabled = false;
+  }
+}
 
-  currentTries = stats.current_tries;
-  finished = false;
-  isSubmitting = false;
-  guessHistory = { words: [...stats.guesses], patterns: [...stats.patterns] };
-  hideBanner();
-
-  if (keyboard) keyboard.destroy();
-  board = createBoard(el.board, session.word_length, session.max_tries);
-  keyboard = createKeyboard(el.keyboard, keyboardCallbacks(), getKeyboardLayout());
+function switchKeyboardLayout() {
+  const next = getKeyboardLayout() === KeyboardLayout.AZERTY ? KeyboardLayout.QWERTY : KeyboardLayout.AZERTY;
+  setKeyboardLayout(next);
   updateKeyboardToggleLabel();
 
-  // Always explicitly set the panel's content below, one way or another -
-  // never leave whatever a *previous* game (or a stale Reset) left in there.
-  // A fresh/just-reset game (no guesses yet) gets the precomputed best-opening
-  // hints immediately; a resumed mid-game session's hints stay cleared for
-  // now (game.best_guesses isn't persisted across sessions, so there's
-  // nothing correct to show until the next guess recomputes it).
-  el.hints.hidden = session.game_mode !== GameMode.ASSISTED;
-  if (session.game_mode === GameMode.ASSISTED && stats.guesses.length === 0) {
-    await showInitialHints(myGeneration);
-  } else {
+  game.keyboard.destroy();
+  game.keyboard = createKeyboard(el.keyboard, keyboardCallbacks(game), next);
+  applyKeyStatuses(game);
+}
+
+export function mountGame(nav) {
+  navigation = nav;
+  el.reset.addEventListener('click', resetGame);
+  el.keyboardToggle.addEventListener('click', switchKeyboardLayout);
+  wireNewGameButton(el.newGame, () => game.uuid, { detach: leaveGame, onExit: nav.onExit });
+  wireCopyButton(el.copySessionId, () => game.uuid);
+}
+
+function showHints(g, hintedGuesses) {
+  if (g.mode !== GameMode.ASSISTED) {
+    el.hints.hidden = true;
     el.hints.innerHTML = '';
+    return;
   }
+  el.hints.hidden = true; // until sync() fills it with this game's hints
+  g.hints = createHintsSync(el.hints, g.uuid, {
+    hinted: hintedGuesses,
+    isCurrent: () => game === g,
+    onSessionError: (err) => handleSessionError(err, g.uuid, navigation),
+  });
+  g.hints.sync(g.history);
+}
 
-  board.rehydrate(stats.guesses, stats.patterns);
-  applyKeyStatuses(stats.guesses, stats.patterns);
+/** Show a Play/Assisted session from its server stats (new, resumed, reset or resynced). */
+export function showGame(stats) {
+  leaveGame();
+  const g = {
+    uuid: stats.session_uuid,
+    mode: stats.game_mode,
+    lang: stats.lang,
+    wordLength: stats.word_length,
+    maxTries: stats.max_tries,
+    tries: stats.current_tries,
+    history: { words: [...stats.guesses], patterns: [...stats.patterns] },
+    board: createBoard(el.board, stats.word_length, stats.max_tries),
+    finished: false,
+    busy: false,
+    pendingEnter: false,
+    hints: null,
+  };
+  g.keyboard = createKeyboard(el.keyboard, keyboardCallbacks(g), getKeyboardLayout());
+  game = g;
 
-  updateBadges();
+  saveSessionId(g.uuid);
+  el.sessionId.textContent = g.uuid;
+  el.banner.hidden = true;
+  g.board.rehydrate(g.history.words, g.history.patterns);
+  applyKeyStatuses(g);
+  updateBadges(g);
+  updateKeyboardToggleLabel();
 
-  const { finished: isFinished, won } = isGameFinished(stats);
-  if (isFinished) {
-    finished = true;
-    const lastWord = stats.guesses[stats.guesses.length - 1];
-    if (won) {
-      showBanner('win', `You won! The word was ${lastWord.toUpperCase()}.`);
-    } else {
-      try {
-        const wordResponse = await getWordToGuess(session.session_uuid);
-        showBanner('lose', `Out of tries. The word was ${(wordResponse.word || '?').toUpperCase()}.`);
-      } catch {
-        showBanner('lose', 'Out of tries.');
-      }
-    }
+  // A reload may have come between a guess and its hints: ask for the last one again.
+  showHints(g, Math.max(0, g.history.words.length - 1));
+
+  const { finished, won } = endState(stats);
+  if (finished) {
+    g.finished = true;
+    showEndBanner(g, won, g.history.words.at(-1));
   }
 }

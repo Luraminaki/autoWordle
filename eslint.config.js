@@ -31,12 +31,6 @@ export default [
     languageOptions: { globals: globals.browser },
   },
   {
-    // TODO(handleEnter): its stale-game checks after every await push it to 16. The guess
-    // submission flow is being reworked; split it there, then drop this exception.
-    files: ['frontend/js/game.js'],
-    rules: { complexity: ['error', 16] },
-  },
-  {
     files: ['tests/js/**/*.mjs', 'eslint.config.js'],
     languageOptions: { globals: globals.node },
   },

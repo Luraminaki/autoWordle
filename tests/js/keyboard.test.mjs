@@ -51,6 +51,38 @@ function key(label) {
 }
 
 /**
+ * A keydown event as the browser sends it, recording whether its default action was prevented.
+ *
+ * @param {string} pressed The event's `key`.
+ * @param {object} [extra] More fields (`target`, `ctrlKey`...).
+ * @returns {object} The event.
+ */
+function keydown(pressed, extra = {}) {
+  return {
+    key: pressed,
+    target: document.body,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    ...extra,
+  };
+}
+
+/**
+ * Press a physical key.
+ *
+ * @param {string} pressed The event's `key`.
+ * @param {object} [extra] More fields (`target`, `ctrlKey`...).
+ * @returns {object} The event, once handled.
+ */
+function press(pressed, extra) {
+  const event = keydown(pressed, extra);
+  document.dispatch('keydown', event);
+  return event;
+}
+
+/**
  * The texts of the first row's keys.
  *
  * @returns {string[]} Their labels, left to right.
@@ -117,17 +149,42 @@ test('a status for a letter without a key is ignored', () => {
 
 test('physical letters, Enter and Backspace are routed, case-insensitively', () => {
   mount();
-  for (const pressed of ['A', 'Enter', 'Backspace']) document.dispatch('keydown', { key: pressed });
+  for (const pressed of ['A', 'Enter', 'Backspace']) press(pressed);
   assert.deepEqual(calls, ['a', 'enter', 'backspace']);
 });
 
-test('modified and non-letter key presses are ignored', () => {
+test('a key the game takes has its default action prevented: Enter clicks no focused button', () => {
   mount();
-  document.dispatch('keydown', { key: 'a', ctrlKey: true });
-  document.dispatch('keydown', { key: 'a', metaKey: true });
-  document.dispatch('keydown', { key: '1' });
-  document.dispatch('keydown', { key: 'Shift' });
+  const focusedButton = new FakeElement('button');
+  assert.equal(press('Enter', { target: focusedButton }).defaultPrevented, true);
+  assert.deepEqual(calls, ['enter']);
+});
+
+test('modified and non-letter key presses are ignored, their default action kept', () => {
+  mount();
+  const events = [
+    press('a', { ctrlKey: true }),
+    press('a', { metaKey: true }),
+    press('1'),
+    press('Shift'),
+    press(' '),
+  ];
   assert.deepEqual(calls, []);
+  assert.equal(events.some((event) => event.defaultPrevented), false);
+});
+
+test('keys typed into a text field stay there', () => {
+  mount();
+  for (const tag of ['input', 'select', 'textarea']) press('a', { target: new FakeElement(tag) });
+  press('a', { target: Object.assign(new FakeElement('div'), { isContentEditable: true }) });
+  assert.deepEqual(calls, []);
+});
+
+test('a clicked on-screen key does not take the focus', () => {
+  mount();
+  const event = keydown('a');
+  key('a').dispatch('mousedown', event);
+  assert.equal(event.defaultPrevented, true);
 });
 
 test('a pressed key flashes, then clears', () => {
@@ -140,6 +197,6 @@ test('a pressed key flashes, then clears', () => {
 
 test('a destroyed keyboard stops listening to physical keys', () => {
   mount().destroy();
-  document.dispatch('keydown', { key: 'a' });
+  press('a');
   assert.deepEqual(calls, []);
 });

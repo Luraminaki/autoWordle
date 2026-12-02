@@ -1,21 +1,29 @@
 // storage.js: the stored session and preferences, and a storage that refuses every access.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { beforeEach, test } from 'node:test';
 
 import { KeyboardLayout } from '../../frontend/js/keyboard.js';
 import {
+  SESSION_KEY,
+  THEME_KEY,
   ThemePreference,
   clearSession,
   getKeyboardLayout,
   getThemePreference,
-  loadSession,
-  saveSession,
+  isSessionId,
+  loadSessionId,
+  saveSessionId,
   setKeyboardLayout,
   setThemePreference,
 } from '../../frontend/js/storage.js';
 
-// What the game screen stores: enough to resume the session after a reload.
-const SESSION = { session_uuid: '123e4567-e89b-12d3-a456-426614174000', lang: 'mini', word_length: 5 };
+// A session UUID, as the server hands them out.
+const SESSION_UUID = '123e4567-e89b-12d3-a456-426614174000';
+// What versions up to 0.4.0's first frontend stored: the UUID beside fields nothing read.
+const LEGACY_ENTRY = JSON.stringify({ session_uuid: SESSION_UUID, lang: 'mini', word_length: 5, max_tries: 6 });
+// The page whose inline script applies the stored theme before any module loads.
+const INDEX_HTML = new URL('../../frontend/index.html', import.meta.url);
 // A stored value no preference accepts (an older version's, or edited by hand).
 const BOGUS = 'dvorak';
 
@@ -76,24 +84,51 @@ beforeEach(() => {
 });
 
 test('no stored session reads as null', () => {
-  assert.equal(loadSession(), null);
+  assert.equal(loadSessionId(), null);
 });
 
-test('a saved session reads back equal', () => {
-  saveSession(SESSION);
-  assert.deepEqual(loadSession(), SESSION);
+test('a saved session ID reads back, stored as is', () => {
+  saveSessionId(SESSION_UUID);
+  assert.equal(loadSessionId(), SESSION_UUID);
+  assert.equal(storage.getItem(SESSION_KEY), SESSION_UUID);
 });
 
-test('a stored session that is not JSON reads as null', () => {
-  saveSession(SESSION);
-  storage.plantEverywhere('{not json');
-  assert.equal(loadSession(), null);
+test("an older version's entry gives its UUID, and is rewritten as the bare UUID", () => {
+  storage.setItem(SESSION_KEY, LEGACY_ENTRY);
+  assert.equal(loadSessionId(), SESSION_UUID);
+  assert.equal(storage.getItem(SESSION_KEY), SESSION_UUID);
+});
+
+for (const [what, raw] of [
+  ['not JSON', '{not json'],
+  ['an object without a session ID', JSON.stringify({ lang: 'mini' })],
+  ['an object whose session ID is no UUID', JSON.stringify({ session_uuid: 42 })],
+  ['JSON null', 'null'],
+  ['text that is no UUID', 'hello'],
+]) {
+  test(`a stored session that is ${what} reads as null, and is dropped`, () => {
+    storage.setItem(SESSION_KEY, raw);
+    assert.equal(loadSessionId(), null);
+    assert.equal(storage.getItem(SESSION_KEY), null);
+  });
+}
+
+test('a session ID is a UUID, in any letter case', () => {
+  assert.equal(isSessionId(SESSION_UUID.toUpperCase()), true);
+  assert.equal(isSessionId(`${SESSION_UUID} `), false);
+  assert.equal(isSessionId(''), false);
+  assert.equal(isSessionId(undefined), false);
 });
 
 test('a cleared session reads as null', () => {
-  saveSession(SESSION);
+  saveSessionId(SESSION_UUID);
   clearSession();
-  assert.equal(loadSession(), null);
+  assert.equal(loadSessionId(), null);
+});
+
+test("the page's inline theme script reads the key storage.js writes", async () => {
+  const html = await readFile(INDEX_HTML, 'utf8');
+  assert.ok(html.includes(`localStorage.getItem('${THEME_KEY}')`));
 });
 
 test('the keyboard layout defaults to QWERTY and keeps a stored choice', () => {
@@ -122,11 +157,11 @@ test('an unknown stored theme falls back to auto', () => {
 
 test('a storage refusing every access gives the defaults and never throws', () => {
   useStorage(new RefusingStorage());
-  saveSession(SESSION);
+  saveSessionId(SESSION_UUID);
   setKeyboardLayout(KeyboardLayout.AZERTY);
   setThemePreference(ThemePreference.DARK);
   clearSession();
-  assert.equal(loadSession(), null);
+  assert.equal(loadSessionId(), null);
   assert.equal(getKeyboardLayout(), KeyboardLayout.QWERTY);
   assert.equal(getThemePreference(), ThemePreference.AUTO);
 });

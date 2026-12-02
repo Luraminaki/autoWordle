@@ -1,5 +1,5 @@
 // Applies/cycles the manual color theme override (light/dark/auto), stacked
-// on top of style.css's `@media (prefers-color-scheme: dark)` fallback.
+// on top of base.css's light-dark() palette, which follows prefers-color-scheme otherwise.
 
 import { ThemePreference, getThemePreference, setThemePreference } from './storage.js';
 

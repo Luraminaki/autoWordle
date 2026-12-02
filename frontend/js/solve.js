@@ -1,15 +1,17 @@
 // Solve screen controller: manual word + pattern entry for an external
 // puzzle, guess history, solver hints.
 
-import { getGuessStats, deleteGameSession } from './api.js';
-import { renderHints } from './hints.js';
+import { getGuessStats } from './api.js';
+import { labelTile, setWordLength } from './board.js';
+import { renderHints, showHintsMessage } from './hints.js';
 import { StatusLetter, patternToEmoji, emojiToStatuses, statusLabel, describeGuess } from './statics.js';
-import { saveSession, clearSession } from './storage.js';
+import { saveSessionId } from './storage.js';
 import { announce } from './announce.js';
-import { showToast } from './toast.js';
-import { copyToClipboard } from './clipboard.js';
+import { handleSessionError } from './session_errors.js';
+import { wireCopyButton, wireNewGameButton } from './session_actions.js';
 
 const el = {
+  screen: document.getElementById('screen-solve'),
   badgeLang: document.getElementById('solve-badge-lang'),
   newGame: document.getElementById('solve-new'),
   sessionId: document.getElementById('solve-session-id'),
@@ -28,17 +30,19 @@ const NEXT_STATUS = {
   [StatusLetter.EXACT]: StatusLetter.MISS,
 };
 
-let session = null;
+// The solve session on screen, or null off this screen. Replaced by every
+// showSolve(): a getGuessStats() answer arriving for an older one is dropped.
+let solve = null;
 let letterInputs = [];
 let patternTiles = [];
 let patternStatuses = [];
-let onExit = null;
-// Bumped whenever a new solve session starts (showSolve) or the current one
-// ends (New Game) - handleSubmit() captures the value in effect when it
-// starts and re-checks it after its await, so a getGuessStats() call still in
-// flight when the user starts a new session doesn't append a stale guess
-// into the new session's history/hints.
-let solveGeneration = 0;
+// {onExit, onGone, onResync} from app.js.
+let navigation = null;
+
+function showError(message) {
+  el.error.textContent = message;
+  el.error.hidden = false;
+}
 
 function buildInputRow(wordLength) {
   el.inputRow.innerHTML = '';
@@ -69,6 +73,12 @@ function buildInputRow(wordLength) {
   }
 }
 
+function setPatternStatus(tile, index, status) {
+  patternStatuses[index] = status;
+  tile.className = `pattern-tile status-${status}`;
+  tile.setAttribute('aria-label', `Letter ${index + 1} pattern: ${statusLabel(status)}`);
+}
+
 function buildPatternRow(wordLength) {
   el.patternRow.innerHTML = '';
   patternTiles = [];
@@ -77,32 +87,26 @@ function buildPatternRow(wordLength) {
   for (let i = 0; i < wordLength; i += 1) {
     const tile = document.createElement('button');
     tile.type = 'button';
-    tile.className = `pattern-tile status-${StatusLetter.MISS}`;
-    tile.title = 'Click to cycle: miss / misplaced / exact';
-    setPatternTileLabel(tile, i, StatusLetter.MISS);
-    tile.addEventListener('click', () => {
-      patternStatuses[i] = NEXT_STATUS[patternStatuses[i]];
-      tile.className = `pattern-tile status-${patternStatuses[i]}`;
-      setPatternTileLabel(tile, i, patternStatuses[i]);
+    tile.title = 'Click (or Space) to cycle: miss / misplaced / exact';
+    setPatternStatus(tile, i, StatusLetter.MISS);
+    tile.addEventListener('click', () => setPatternStatus(tile, i, NEXT_STATUS[patternStatuses[i]]));
+    // Enter submits from anywhere in the entry, as from the letter boxes; a
+    // tile cycles with a click or Space only.
+    tile.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      handleSubmit();
     });
     el.patternRow.appendChild(tile);
     patternTiles.push(tile);
   }
 }
 
-function setPatternTileLabel(tile, index, status) {
-  tile.setAttribute('aria-label', `Letter ${index + 1} pattern: ${statusLabel(status)}`);
-}
-
 function resetInputs() {
   letterInputs.forEach((input) => {
     input.value = '';
   });
-  patternStatuses.fill(StatusLetter.MISS);
-  patternTiles.forEach((tile, i) => {
-    tile.className = `pattern-tile status-${StatusLetter.MISS}`;
-    setPatternTileLabel(tile, i, StatusLetter.MISS);
-  });
+  patternTiles.forEach((tile, i) => setPatternStatus(tile, i, StatusLetter.MISS));
   if (letterInputs[0]) letterInputs[0].focus();
 }
 
@@ -114,114 +118,79 @@ function appendHistoryRow(word, pattern) {
   [...word].forEach((letter, i) => {
     const tile = document.createElement('div');
     tile.className = `tile filled status-${statuses[i]}`;
-    tile.textContent = letter;
-    tile.setAttribute('aria-label', `${letter}: ${statusLabel(statuses[i])}`);
+    labelTile(tile, letter, statuses[i]);
     row.appendChild(tile);
   });
 
   el.history.appendChild(row);
 }
 
-async function handleSubmit() {
-  // The Enter key (pressed from a letter box) calls this directly, bypassing
-  // whatever triggered the click handler - guard on the button's own disabled
-  // state so a fast Enter-then-click (or repeated Enter) can't fire a second
-  // overlapping getGuessStats call while the first is still in flight.
-  if (el.submit.disabled) return;
+function showGuessStats(word, pattern, guessStats) {
+  appendHistoryRow(word, pattern);
+  announce(`Guess ${word}: ${describeGuess(word, pattern)}. ${guessStats.pool_words.length} candidates remaining.`);
+  renderHints(el.hints, guessStats);
+  resetInputs();
+}
 
+async function handleSubmit() {
+  // The Enter key (from a letter box or a pattern tile) calls this directly,
+  // bypassing the button - guard on its disabled state so a fast Enter-then-
+  // click (or repeated Enter) can't send a second overlapping getGuessStats.
+  if (el.submit.disabled) return;
   el.error.hidden = true;
 
+  const current = solve;
   const word = letterInputs.map((input) => input.value).join('');
-  if (word.length !== session.word_length) {
-    el.error.textContent = 'Enter all letters before submitting';
-    el.error.hidden = false;
+  if (word.length !== current.wordLength) {
+    showError('Enter all letters before submitting');
     return;
   }
-
   const pattern = patternToEmoji(patternStatuses);
 
-  const myGeneration = solveGeneration;
   el.submit.disabled = true;
   try {
-    const response = await getGuessStats(session.session_uuid, word, pattern);
-    if (myGeneration !== solveGeneration) return; // New Game started while this was in flight - discard
-
-    if (!response.guess_stats) {
-      el.error.textContent = 'No matching candidates - check the word and pattern';
-      el.error.hidden = false;
-      return;
-    }
-
-    appendHistoryRow(word, pattern);
-    announce(`Guess ${word}: ${describeGuess(word, pattern)}. ${response.guess_stats.pool_words.length} candidates remaining.`);
-    renderHints(el.hints, response.guess_stats);
-    resetInputs();
+    const response = await getGuessStats(current.uuid, word, pattern);
+    if (solve !== current) return; // another session is shown now - drop the answer
+    if (response.guess_stats) showGuessStats(word, pattern, response.guess_stats);
+    else showError('No matching candidates - check the word and pattern');
   } catch (err) {
-    if (myGeneration !== solveGeneration) return;
-    el.error.textContent = err.message;
-    el.error.hidden = false;
+    if (solve === current && !(await handleSessionError(err, current.uuid, navigation))) showError(err.message);
   } finally {
-    // Always re-enable, regardless of generation: unlike game.js's
-    // isSubmitting (re-initialized whenever a new game starts), nothing else
-    // resets el.submit.disabled for a fresh session - skipping this on a
-    // stale generation would leave the button stuck disabled forever.
+    // Always: nothing else re-enables it for the next session.
     el.submit.disabled = false;
   }
 }
 
-export function mountSolve({ onExit: exitCallback }) {
-  onExit = exitCallback;
-
-  el.submit.addEventListener('click', handleSubmit);
-
-  el.newGame.addEventListener('click', async () => {
-    // Invalidate any handleSubmit() still awaiting getGuessStats() - this
-    // navigates away entirely (no showSolve() call here), so without this a
-    // late response would still append a stale guess to whatever session
-    // comes next.
-    solveGeneration += 1;
-    el.newGame.disabled = true;
-    try {
-      await deleteGameSession(session.session_uuid);
-    } catch {
-      // best-effort - fall through to local cleanup regardless
-    }
-    clearSession();
-    el.newGame.disabled = false;
-    onExit();
-  });
-
-  el.copySessionId.addEventListener('click', async () => {
-    try {
-      await copyToClipboard(session.session_uuid);
-      showToast('Session ID copied to clipboard');
-    } catch (err) {
-      showToast(`Could not copy (${err.message}) - select the ID text and copy it manually`);
-    }
-  });
+/** Stop the solve session on screen: late answers find it gone. */
+export function leaveSolve() {
+  solve = null;
 }
 
-export function showSolve(sessionInfo, stats) {
-  solveGeneration += 1;
-  session = {
-    session_uuid: sessionInfo.session_uuid,
-    lang: stats.lang,
-    word_length: stats.word_length,
-    game_mode: stats.game_mode,
-    max_tries: stats.max_tries,
-  };
-  saveSession(session);
-  el.sessionId.textContent = session.session_uuid;
+export function mountSolve(nav) {
+  navigation = nav;
+  el.submit.addEventListener('click', handleSubmit);
+  wireNewGameButton(el.newGame, () => solve.uuid, { detach: leaveSolve, onExit: nav.onExit });
+  wireCopyButton(el.copySessionId, () => solve.uuid);
+}
 
-  el.badgeLang.textContent = `${session.lang} · ${session.word_length} letters`;
+/** Show a Solve session from its server stats (new, resumed or resynced). */
+export function showSolve(stats) {
+  solve = { uuid: stats.session_uuid, wordLength: stats.word_length };
+  saveSessionId(solve.uuid);
+  el.sessionId.textContent = solve.uuid;
+  setWordLength(el.screen, solve.wordLength);
+
+  el.badgeLang.textContent = `${stats.lang} · ${stats.word_length} letters`;
   el.error.hidden = true;
-  el.hints.hidden = true;
-  el.hints.innerHTML = '';
+  // The hints of a resumed session aren't kept: the next guess brings them back
+  // (asking for the last one again would record it twice in Solve mode).
+  if (stats.guesses.length) showHintsMessage(el.hints, 'Enter your next guess to see the hints again.');
+  else renderHints(el.hints, null);
 
   el.history.innerHTML = '';
   stats.guesses.forEach((word, idx) => appendHistoryRow(word, stats.patterns[idx]));
 
-  buildInputRow(session.word_length);
-  buildPatternRow(session.word_length);
+  buildInputRow(solve.wordLength);
+  buildPatternRow(solve.wordLength);
   resetInputs();
 }

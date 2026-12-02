@@ -19,8 +19,13 @@
   <title>autoWordle</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#3a86ff">
-  <link rel="stylesheet" href="css/style.css">
+  <meta name="theme-color" content="#2f6fd6">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/setup.css">
+  <link rel="stylesheet" href="css/game.css">
+  <link rel="stylesheet" href="css/solve.css">
+  <link rel="stylesheet" href="css/hints.css">
+  <link rel="stylesheet" href="css/modal.css">
 </head>
 <body>
   <div id="sr-announcer" class="visually-hidden" role="status" aria-live="polite"></div>
@@ -44,7 +49,7 @@
     <div class="meta">
       <span class="badge" id="meta-version"></span>
       <span class="badge" id="meta-active-games"></span>
-      <button id="help-toggle" type="button" title="How to play">?</button>
+      <button id="help-toggle" type="button" title="How to play" aria-label="How to play">?</button>
       <button id="theme-toggle" type="button" title="Cycle the color theme (auto/light/dark)"></button>
     </div>
   </header>
@@ -68,12 +73,14 @@
         </div>
         <div class="field narrow">
           <label for="setup-tries">Max tries</label>
-          <input id="setup-tries" type="number" min="1">
+          <input id="setup-tries" type="number" min="1" max="50" step="1" inputmode="numeric">
         </div>
       </div>
 
-      <button id="setup-start" class="primary">Start</button>
+      <button id="setup-start" class="primary" disabled>Start</button>
       <div id="setup-error" class="error-text" role="alert" hidden></div>
+      <button id="setup-retry" type="button" hidden>Try again</button>
+      <p id="setup-notice" class="notice-text" role="status" hidden></p>
 
       <div id="precompute-panel" hidden>
         <p class="hint-text">Solver data isn't built yet for this language/word length combination.</p>
@@ -85,6 +92,7 @@
       </div>
 
       <div id="resume-panel">
+        <h3>Resume a session</h3>
         <p class="hint-text">
           If your browser parameters are set to not keep you signed into a session
           across restarts, and if you saved a session ID, paste it here to jump back in.
@@ -125,7 +133,7 @@
       <div id="board"></div>
       <div id="keyboard"></div>
 
-      <div id="hints-panel" hidden></div>
+      <div id="hints-panel" class="hints-panel" hidden></div>
     </section>
 
     <section id="screen-solve" hidden>
@@ -151,7 +159,7 @@
       <button id="solve-submit" class="primary">Submit</button>
       <div id="solve-error" class="error-text" role="alert" hidden></div>
 
-      <div id="solve-hints-panel" hidden></div>
+      <div id="solve-hints-panel" class="hints-panel" hidden></div>
     </section>
   </main>
 
@@ -163,38 +171,46 @@
       <h3>Game modes</h3>
       <ul>
         <li><strong>Play</strong> - the classic game: guess the hidden word within the allotted tries. Type
-          letters (or click the on-screen keyboard) and press Enter to submit a guess.</li>
-        <li><strong>Assisted</strong> - same as Play, plus a live solver-hints panel next to the board that
+          letters (or click the on-screen keyboard) and press Enter to submit a guess. You can type your
+          next guess while the previous one flips; an Enter pressed meanwhile is sent right after it.</li>
+        <li><strong>Assisted</strong> - same as Play, plus a live solver-hints panel below the board that
           updates after every guess. See "Reading the hints panel" below.</li>
         <li><strong>Solve</strong> - for solving a puzzle from somewhere else (paper, another site, a friend),
-          not one this app generated. Enter a guess, then manually set the color pattern it actually
-          produced by clicking each tile to cycle miss/misplaced/exact - the solver narrows the candidate
-          pool down from there.</li>
+          not one this app generated. Enter a guess, then set the color pattern it actually produced by
+          clicking each tile (or pressing Space on it) to cycle miss/misplaced/exact, and press Submit or
+          Enter - the solver narrows the candidate pool down from there.</li>
       </ul>
 
-      <h3>Reading the hints panel (Assisted mode)</h3>
+      <h3>Reading the hints panel (Assisted and Solve)</h3>
       <ul>
         <li><strong>Candidates remaining</strong> - how many words still match everything known so far.</li>
-        <li><strong>Information gained so far</strong> - a running total, in bits, of how much your guesses
-          have narrowed the candidate pool. Higher means more narrowed down.</li>
-        <li><strong>Best next guess</strong> - the single word expected to eliminate the most candidates on
-          average, picked from the whole dictionary rather than just the remaining candidates - it's
-          sometimes a word that can't itself be the answer, chosen purely to test letters efficiently.</li>
+        <li><strong>Uncertainty left</strong> - how much is still unknown, in bits: log2 of the candidates
+          remaining. 0 means the answer is known; lower is better, and each bit less halves the
+          candidates.</li>
+        <li><strong>Best next guess</strong> - the word expected to narrow the candidates down the most on
+          average. At the start of the game, and once 50 or fewer candidates remain, it's picked from the
+          whole dictionary - so it can be a word that can't itself be the answer, chosen to test letters
+          efficiently; in between, it's picked from the remaining candidates.</li>
         <li><strong>Letters still possible</strong> - every letter that could still appear in the answer,
-          based on guesses so far. A "×N" mark means the word contains at least N copies of that letter.</li>
-        <li><strong>Candidate words</strong> - actual words still consistent with every guess made so far -
-          this is the real remaining answer pool.</li>
-        <li><strong>Elimination suggestions</strong> - extra candidate words grouped by how many
-          still-unknown letters they contain, listed from most to least covered. These aren't necessarily
-          good guesses to win with - they're aimed at testing unknown letters efficiently, which is a
-          different goal from "Best next guess".</li>
+          based on guesses so far. "×N" means some candidates contain up to N copies of that letter.</li>
+        <li><strong>Candidate words</strong> - words still consistent with every guess made so far: the real
+          remaining answer pool (the first ones, the rest counted).</li>
+        <li><strong>Elimination suggestions</strong> - words grouped by how many still-unknown letters they
+          contain, from most to least. They aren't necessarily candidates, nor good guesses to win with:
+          they're aimed at testing unknown letters efficiently, a different goal from "Best next
+          guess".</li>
       </ul>
 
       <h3>Other things worth knowing</h3>
       <ul>
+        <li>Every word length the language's word list has is offered. Play works at any of them; Solve
+          and Assisted need solver data for the language and length, built once with "Build solver data"
+          (a few seconds).</li>
         <li>Sessions persist across page reloads and resume automatically. If your browser doesn't keep
           that, copy the Session ID shown on the game/solve screen and paste it into "Resume a session" on
-          the setup screen later.</li>
+          the setup screen later. A game played in another tab is picked up where it is.</li>
+        <li>On the game screen, Enter always submits your guess, even when a button has the focus (Space
+          activates a focused button).</li>
         <li>The on-screen keyboard (Play/Assisted) can switch between QWERTY/AZERTY layouts - this only
           rearranges the clickable buttons; physical typing isn't affected.</li>
         <li>The <code>Theme</code> button cycles a manual color override (Auto/Light/Dark) on top of your

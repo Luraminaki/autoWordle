@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 
 import { FakeElement } from './support/fake_dom.mjs';
-import { formatEta, runPrecompute } from '../../frontend/js/precompute.js';
+import { formatEta, startPrecompute } from '../../frontend/js/precompute.js';
 import { PrecomputeStatus, StatusFunction } from '../../frontend/js/statics.js';
 
 // Language and word length of the build under test.
@@ -44,7 +44,7 @@ class FakeEventSource {
   }
 }
 
-/** The progress widgets and callbacks runPrecompute drives, recording the outcome. */
+/** The progress widgets and callbacks startPrecompute drives, recording the outcome. */
 class ProgressUi {
   constructor() {
     this.barEl = new FakeElement('div');
@@ -61,6 +61,7 @@ class ProgressUi {
 }
 
 let ui;
+let build;
 
 /**
  * Answer the build request with `body`, start the build and return its progress stream.
@@ -71,7 +72,8 @@ let ui;
  */
 async function start(t, body) {
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(body)));
-  await runPrecompute(LANG, WORD_LENGTH, ui);
+  build = startPrecompute(LANG, WORD_LENGTH, ui);
+  await build.ready;
   return FakeEventSource.opened.at(-1);
 }
 
@@ -165,10 +167,10 @@ test('a finished build fills the bar, closes the stream and reports done', async
 /** Each stream event that ends the build in error, with the message the player gets. */
 const FAILURES = [
   [{ status: PrecomputeStatus.FAILED, error: 'BUILD_FAILED' }, 'Building the solver data failed - see the server logs'],
-  [{ status: PrecomputeStatus.FAILED }, 'Precompute job failed'],
-  [{ status: 'not_found' }, 'Precompute job not found'],
+  [{ status: PrecomputeStatus.FAILED }, 'Building the solver data failed'],
+  [{ status: 'not_found' }, 'The build was lost (the server restarted?) - build again'],
   [{ status: 'error', error: 'BUILD_STALLED' }, 'Building the solver data stalled (the server stopped responding) - try again'],
-  [{ status: 'error' }, 'Precompute progress stream failed'],
+  [{ status: 'error' }, "The build's progress couldn't be followed - try again"],
 ];
 
 for (const [event, message] of FAILURES) {
@@ -184,16 +186,53 @@ test('a malformed stream event closes the stream with an error', async (t) => {
   const stream = await startQueued(t);
   stream.emit('{not json');
   assert.equal(stream.readyState, FakeEventSource.CLOSED);
-  assert.equal(ui.errors.length, 1);
-  assert.match(ui.errors[0], /^Malformed precompute progress update: /);
+  assert.deepEqual(ui.errors, ['The server sent an unreadable progress update - try again']);
 });
 
-test('a connection blip the browser retries is not an error', async (t) => {
-  (await startQueued(t)).fail(FakeEventSource.CONNECTING);
+test('a connection blip the browser retries is not an error, but is shown', async (t) => {
+  const stream = await startQueued(t);
+  stream.fail(FakeEventSource.CONNECTING);
   assert.deepEqual(ui.errors, []);
+  assert.equal(ui.statusEl.textContent, 'Connection to the server lost - reconnecting…');
+  stream.emit({ status: RUNNING, fraction_done: 0.5, eta_seconds: 3 });
+  assert.equal(ui.statusEl.textContent, 'Running - 50% ~3s left');
 });
 
 test('a connection the browser gave up on is an error', async (t) => {
   (await startQueued(t)).fail(FakeEventSource.CLOSED);
-  assert.deepEqual(ui.errors, ['Lost connection to the precompute progress stream']);
+  assert.deepEqual(ui.errors, ['Lost the connection to the server during the build - try again']);
+});
+
+test('a build that has done nothing yet shows no time estimate', async (t) => {
+  (await startQueued(t)).emit({ status: RUNNING, fraction_done: 0, eta_seconds: 0 });
+  assert.equal(ui.statusEl.textContent, 'Running - 0%');
+});
+
+test('a queued build behind one that has done nothing yet shows no time estimate', async (t) => {
+  const running = { lang: 'en', word_length: 6, fraction_done: 0, eta_seconds: 0 };
+  (await startQueued(t)).emit({ status: PrecomputeStatus.QUEUED, position: 1, current_job: running });
+  assert.equal(ui.statusEl.textContent, 'Queued (position 1) - currently building en/6: 0%');
+});
+
+test('a closed build closes its stream and leaves the widgets and callbacks alone', async (t) => {
+  const stream = await startQueued(t);
+  build.close();
+  const status = ui.statusEl.textContent;
+  stream.emit({ status: PrecomputeStatus.DONE });
+  stream.fail(FakeEventSource.CLOSED);
+  assert.equal(stream.readyState, FakeEventSource.CLOSED);
+  assert.equal(ui.statusEl.textContent, status);
+  assert.equal(ui.done, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a build closed before its request is answered opens no stream', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    new Response(JSON.stringify({ status: StatusFunction.SUCCESS, job_status: PrecomputeStatus.QUEUED })),
+  );
+  build = startPrecompute(LANG, WORD_LENGTH, ui);
+  build.close();
+  await build.ready;
+  assert.deepEqual(FakeEventSource.opened, []);
+  assert.equal(ui.barEl.hidden, true);
 });

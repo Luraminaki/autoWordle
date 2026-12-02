@@ -4,7 +4,7 @@ import { afterEach, beforeEach, mock, test } from 'node:test';
 
 import { FakeElement, installFakeDom } from './support/fake_dom.mjs';
 
-installFakeDom();
+const document = installFakeDom();
 const { createBoard } = await import('../../frontend/js/board.js');
 const { StatusLetter } = await import('../../frontend/js/statics.js');
 
@@ -14,6 +14,10 @@ const MAX_TRIES = 2;
 // A guess and its feedback, one emoji per letter.
 const GUESS = 'abc';
 const PATTERN = '🟩⬛🟨';
+// The stylesheet's flip duration (--tile-reveal-ms), and 0 as under prefers-reduced-motion.
+const REVEAL_MS_PROPERTY = '--tile-reveal-ms';
+const REVEAL_MS = 500;
+const NO_MOTION_MS = 0;
 // Far past the longest staged animation timer (the reveal, under a second): moving the mocked
 // clock this far fires every one. `mock.timers.runAll()` can stop short of the last timer.
 const PAST_EVERY_ANIMATION_MS = 10_000;
@@ -50,9 +54,20 @@ function type(word) {
   [...word].forEach((letter) => board.typeLetter(letter));
 }
 
+/**
+ * Type `word` and send it: its row waits for the server's answer.
+ *
+ * @param {string} word The guess.
+ */
+function send(word) {
+  type(word);
+  assert.equal(board.takeGuess(), word);
+}
+
 beforeEach(() => {
   // The reveal is staged on timers: the test moves time instead of waiting for it.
   mock.timers.enable({ apis: ['setTimeout'] });
+  document.documentElement.style.setProperty(REVEAL_MS_PROPERTY, String(REVEAL_MS));
   container = new FakeElement('div');
   board = createBoard(container, WORD_LENGTH, MAX_TRIES);
 });
@@ -83,19 +98,61 @@ test('backspace removes the last letter, and nothing on an empty row', () => {
 });
 
 test('a committed guess resolves with its statuses once every tile is revealed', async () => {
-  type(GUESS);
+  send(GUESS);
   const revealed = board.commitGuess(GUESS, PATTERN);
   mock.timers.tick(PAST_EVERY_ANIMATION_MS);
   assert.deepEqual(await revealed, [StatusLetter.EXACT, StatusLetter.MISS, StatusLetter.MISPLACED]);
   assert.deepEqual(tiles(0).map((tile) => tile.className), ['tile filled reveal status-3', 'tile filled reveal status-1', 'tile filled reveal status-2']);
   assert.equal(tiles(0)[1].getAttribute('aria-label'), 'b: not in word');
+  assert.equal(tiles(0)[1].getAttribute('role'), 'img');
 });
 
-test('typing after a commit goes to the next row', () => {
-  type(GUESS);
-  board.commitGuess(GUESS, PATTERN);
+test('the flip is not over before its last tile has turned', async () => {
+  send(GUESS);
+  let done = false;
+  board.commitGuess(GUESS, PATTERN).then(() => {
+    done = true;
+  });
+  mock.timers.tick(REVEAL_MS);
+  await Promise.resolve();
+  assert.equal(done, false);
+});
+
+test('without motion, every tile turns at once and the guess resolves at once', async () => {
+  document.documentElement.style.setProperty(REVEAL_MS_PROPERTY, String(NO_MOTION_MS));
+  board = createBoard(container, WORD_LENGTH, MAX_TRIES);
+  send(GUESS);
+  const revealed = board.commitGuess(GUESS, PATTERN);
+  mock.timers.tick(NO_MOTION_MS);
+  assert.deepEqual(await revealed, [StatusLetter.EXACT, StatusLetter.MISS, StatusLetter.MISPLACED]);
+  assert.equal(tiles(0).every((tile) => tile.classList.contains('reveal')), true);
+});
+
+test('a board without its stylesheet fails loudly instead of guessing the flip duration', () => {
+  document.documentElement.style.setProperty(REVEAL_MS_PROPERTY, '');
+  assert.throws(() => createBoard(container, WORD_LENGTH, MAX_TRIES), /--tile-reveal-ms is not set/);
+});
+
+test('the board sizes its tiles for its word length', () => {
+  assert.equal(container.style.getPropertyValue('--word-length'), String(WORD_LENGTH));
+});
+
+test('typing while a sent guess is checked goes to the next row', () => {
+  send(GUESS);
   type('d');
+  assert.equal(letters(0), GUESS);
   assert.equal(letters(1), 'd');
+  assert.equal(board.getCurrentGuess(), 'd');
+});
+
+test('a refused guess takes its row back, dropping the letters typed ahead', () => {
+  send(GUESS);
+  type('d');
+  board.returnGuess();
+  assert.equal(board.getCurrentGuess(), GUESS);
+  assert.equal(letters(1), '');
+  board.backspace();
+  assert.equal(letters(0), 'ab');
 });
 
 test('no letter is taken once every row is used', () => {
@@ -113,7 +170,7 @@ test('a resumed game shows its guesses at once, with their statuses', () => {
 });
 
 test('the winning row pops tile by tile', () => {
-  type(GUESS);
+  send(GUESS);
   board.commitGuess(GUESS, PATTERN);
   board.popWinningRow();
   mock.timers.tick(PAST_EVERY_ANIMATION_MS);

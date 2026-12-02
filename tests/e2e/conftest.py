@@ -21,9 +21,18 @@ import pytest
 
 from autoWordle import main
 from autoWordle.app import paths, schemas
+from autoWordle.modules import helpers
 from tests.api_support import VERSION_URL
-from tests.e2e.game_page import PAIR_LANG, PAIR_WORDS, open_app
-from tests.support import DATA_FOLDER, MINI_WORDS_FILE, write_app_root
+from tests.e2e.game_page import (
+    LONG_LANG,
+    LONG_WORDS,
+    PAIR_LANG,
+    PAIR_WORDS,
+    SPARE_LANG,
+    SPARE_WORDS,
+    open_app,
+)
+from tests.support import DATA_FOLDER, MINI_WORDS_FILE, WORD_LENGTH, write_app_root
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -141,7 +150,7 @@ def _stop(server: subprocess.Popen[bytes]) -> None:
 
 @pytest.fixture(name="live_server", scope="session")
 def live_server_fixture(tmp_path_factory: pytest.TempPathFactory) -> "Iterator[str]":
-    """Serve the app (API and frontend) on the mini and pair lists, for the whole session.
+    """Serve the app (API and frontend) on the mini list and three more, for the whole session.
 
     Args:
         tmp_path_factory (pytest.TempPathFactory): Makes the throwaway app root.
@@ -150,8 +159,18 @@ def live_server_fixture(tmp_path_factory: pytest.TempPathFactory) -> "Iterator[s
         str: The server's base URL.
     """
     app_root = write_app_root(tmp_path_factory.mktemp("e2e_app_root"))
-    pair_list = (app_root / DATA_FOLDER / PAIR_LANG).with_suffix(MINI_WORDS_FILE.suffix)
-    _ = pair_list.write_text("\n".join(PAIR_WORDS), encoding="utf-8")
+    data_folder = app_root / DATA_FOLDER
+    lists = {
+        lang: (data_folder / lang).with_suffix(MINI_WORDS_FILE.suffix)
+        for lang in (PAIR_LANG, LONG_LANG, SPARE_LANG)
+    }
+    _ = lists[PAIR_LANG].write_text("\n".join(PAIR_WORDS), encoding="utf-8")
+    _ = lists[LONG_LANG].write_text("\n".join(LONG_WORDS), encoding="utf-8")
+    _ = lists[SPARE_LANG].write_text("\n".join(SPARE_WORDS), encoding="utf-8")
+    # Solver data for the mini and pair lists (Solve/Assisted); the long and spare lists
+    # have none, for the "Build solver data" button.
+    for ranked in (data_folder / MINI_WORDS_FILE.name, lists[PAIR_LANG]):
+        helpers.LangLauncher(ranked, compute_best_opening=True, word_length=WORD_LENGTH).close()
     _ = shutil.copytree(REPO_ROOT / main.FRONTEND_DIR, app_root / main.FRONTEND_DIR)
     log = app_root / SERVER_LOG_FILE
     with socket.create_server((HOST, 0)) as listener, log.open("wb") as output:

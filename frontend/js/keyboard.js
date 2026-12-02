@@ -5,6 +5,12 @@
 // respects whichever layout the OS/browser is actually using, since
 // `onPhysicalKeydown` reads the resulting `event.key` character rather than
 // a physical scan code.
+//
+// On the game screen, typed letters, Backspace and Enter always play: Enter
+// submits the guess even when a toolbar button has the focus (a focused
+// button is activated with Space instead), so a guess typed after clicking
+// Reset can't reset the game again. Only text fields keep their keys, and
+// the help modal swallows every key while it's open (see help.js).
 
 import { StatusLetter, statusLabel } from './statics.js';
 
@@ -12,6 +18,12 @@ export const KeyboardLayout = {
   QWERTY: 'qwerty',
   AZERTY: 'azerty',
 };
+
+// How long a key shows as pressed (its `.pressed` scale-down, see the CSS transition).
+const PRESS_FLASH_MS = 120;
+
+// Elements that take typed text themselves.
+const TEXT_ENTRY_TAGS = new Set(['INPUT', 'SELECT', 'TEXTAREA']);
 
 const LAYOUT_ROWS = {
   [KeyboardLayout.QWERTY]: [
@@ -46,6 +58,9 @@ function buildKeys(container, layout, onKey) {
       btn.className = 'key';
       if (key === 'enter' || key === 'backspace') btn.classList.add('wide');
       btn.textContent = keyLabel(key);
+      // A click must not leave the focus on the key: it would show a focus ring
+      // and make the next Space press it again. Tab still reaches every key.
+      btn.addEventListener('mousedown', (event) => event.preventDefault());
       btn.addEventListener('click', () => onKey(key));
       rowEl.appendChild(btn);
       allKeyEls.set(key, btn);
@@ -54,6 +69,17 @@ function buildKeys(container, layout, onKey) {
     container.appendChild(rowEl);
   }
   return allKeyEls;
+}
+
+function isTextEntry(target) {
+  return Boolean(target && (TEXT_ENTRY_TAGS.has(target.tagName) || target.isContentEditable));
+}
+
+// The on-screen key name of a physical key, or null when the game has no use for it.
+function gameKey(eventKey) {
+  const key = eventKey.toLowerCase();
+  if (key === 'enter' || key === 'backspace' || /^[a-z]$/.test(key)) return key;
+  return null;
 }
 
 export function createKeyboard(container, { onLetter, onEnter, onBackspace }, layout = KeyboardLayout.QWERTY) {
@@ -70,7 +96,7 @@ export function createKeyboard(container, { onLetter, onEnter, onBackspace }, la
     if (!btn) return;
 
     btn.classList.add('pressed');
-    window.setTimeout(() => btn.classList.remove('pressed'), 120);
+    window.setTimeout(() => btn.classList.remove('pressed'), PRESS_FLASH_MS);
   }
 
   function handleKey(key) {
@@ -81,12 +107,13 @@ export function createKeyboard(container, { onLetter, onEnter, onBackspace }, la
   }
 
   function onPhysicalKeydown(event) {
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
-    const key = event.key.toLowerCase();
+    if (event.metaKey || event.ctrlKey || event.altKey || isTextEntry(event.target)) return;
+    const key = gameKey(event.key);
+    if (!key) return;
 
-    if (key === 'enter') handleKey('enter');
-    else if (key === 'backspace') handleKey('backspace');
-    else if (/^[a-z]$/.test(key)) handleKey(key);
+    // Without this, Enter would also click a focused button (Reset, New Game...).
+    event.preventDefault();
+    handleKey(key);
   }
 
   document.addEventListener('keydown', onPhysicalKeydown);

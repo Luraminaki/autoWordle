@@ -6,13 +6,14 @@ field breaks the page silently (`undefined`), so it must break a test instead.
 """
 
 import pathlib
+import re
 from typing import TYPE_CHECKING
 
 import pytest
 
 from autoWordle import main
 from autoWordle.modules import statics
-from autoWordle.webapp import precompute_views
+from autoWordle.webapp import api_schemas, precompute_views
 from tests.api_support import (
     ACTIVE_GAMES_URL,
     APP_SOURCES_URL,
@@ -64,7 +65,7 @@ GUESS_STATS_FIELDS = {
 #: `app_sources` fields read by `setup.js`.
 APP_SOURCES_FIELDS = {"langs", "game_modes"}
 #: A language's fields read by `setup.js`.
-LANG_FIELDS = {"pre_computed"}
+LANG_FIELDS = {"word_lengths", "pre_computed"}
 #: A word length's fields read by `setup.js`.
 PRE_COMPUTED_FIELDS = {"has_exhaustive_data"}
 #: `/precompute` fields read by `precompute.js`.
@@ -128,7 +129,7 @@ def test_session_routes_answer_the_fields_the_game_reads(client: "TestClient") -
     assert _missing(ENVELOPE | {"session_uuid"}, created) == set()
     assert _missing(SESSION_STATS_FIELDS, stats["session_stats"]) == set()
     assert _missing(SESSION_STATS_FIELDS, reset["session_stats"]) == set()
-    assert _missing(ENVELOPE | {"pattern"}, guess) == set()
+    assert _missing(ENVELOPE | {"pattern", "current_tries"}, guess) == set()
     assert _missing(ENVELOPE | {"word"}, word) == set()
 
 
@@ -191,3 +192,28 @@ def test_stream_statuses_match_the_frontend(name: str) -> None:
     value = getattr(precompute_views, name)
 
     assert f"const {name} = '{value}';" in PRECOMPUTE_JS.read_text(encoding="utf-8")
+
+
+#: The frontend module mirroring the backend's enums and limits.
+STATICS_JS = API_JS.with_name("statics.js")
+#: One `NAME: 'VALUE',` member line of a frontend enum object.
+_JS_MEMBER = re.compile(r"^  ([A-Z_]+): '([A-Z_]+)',$", re.MULTILINE)
+
+
+def test_max_tries_limit_matches_the_frontend() -> None:
+    """The setup screen's Max tries bound is the API's own."""
+    expected = f"export const MAX_TRIES_LIMIT = {api_schemas.MAX_TRIES_LIMIT};"
+
+    assert expected in STATICS_JS.read_text(encoding="utf-8")
+
+
+def test_frontend_error_codes_are_backend_codes() -> None:
+    """Every code `statics.js` reacts to is a backend code, under its own name."""
+    source = STATICS_JS.read_text(encoding="utf-8")
+    block = source[source.index("export const ErrorCode = {") :]
+    members = _JS_MEMBER.findall(block[: block.index("};")])
+
+    assert members
+    assert [(name, statics.ErrorCode(value).name) for name, value in members] == [
+        (name, name) for name, _ in members
+    ]

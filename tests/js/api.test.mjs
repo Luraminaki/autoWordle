@@ -1,16 +1,20 @@
 // api.js: request shapes, and every way a call fails folded into one thrown error.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 
 import {
   ApiError,
+  RequestError,
+  RequestFailure,
   createGameSession,
   errorMessage,
   getVersion,
+  isSessionGone,
   precomputeProgressUrl,
+  retryOnce,
   submitGuess,
 } from '../../frontend/js/api.js';
-import { GameMode, StatusFunction } from '../../frontend/js/statics.js';
+import { ErrorCode, GameMode, StatusFunction } from '../../frontend/js/statics.js';
 
 // A session UUID; the API layer passes it through untouched.
 const SESSION_UUID = '123e4567-e89b-12d3-a456-426614174000';
@@ -18,6 +22,10 @@ const SESSION_UUID = '123e4567-e89b-12d3-a456-426614174000';
 const KNOWN_CODE = 'INVALID_WORD';
 // An error text from a server older than the codes: shown as is.
 const UNKNOWN_CODE = 'some legacy error text';
+// What the app answers an unexpected server error with (main.py's handler), as HTTP 500.
+const INTERNAL_ERROR_BODY = { status: 'ERROR', error: 'INTERNAL_ERROR' };
+// The rate limiter's 429 detail (api_views.TOO_MANY_REQUESTS_DETAIL).
+const TOO_MANY_REQUESTS = 'Too many requests - please slow down and try again shortly.';
 
 /**
  * Replace `fetch` for one test with a stub answering `body` with HTTP `status`.
@@ -105,20 +113,101 @@ test('a validation error lists every invalid field', async (t) => {
   await assert.rejects(getVersion(), { message: 'too short; not a mode' });
 });
 
-test('an HTTP error without a JSON body names the call and its status code', async (t) => {
-  answerWith(t, 'Internal Server Error', 500);
-  await assert.rejects(submitGuess(SESSION_UUID, 'crane'), { message: 'POST /submit_guess failed: HTTP 500' });
+test("the app's HTTP 500 envelope is a coded ApiError, not a bare status", async (t) => {
+  answerWith(t, INTERNAL_ERROR_BODY, 500);
+  const error = await submitGuess(SESSION_UUID, 'crane').catch((err) => err);
+  assert.ok(error instanceof ApiError);
+  assert.equal(error.code, 'INTERNAL_ERROR');
+  assert.equal(error.message, 'Something went wrong on the server');
 });
 
-test('a timeout says which call timed out and after how long', async (t) => {
+test('a rate-limited call shows the server sentence, as an HTTP failure', async (t) => {
+  answerWith(t, { detail: TOO_MANY_REQUESTS }, 429);
+  const error = await getVersion().catch((err) => err);
+  assert.ok(error instanceof RequestError);
+  assert.equal(error.kind, RequestFailure.HTTP);
+  assert.equal(error.httpStatus, 429);
+  assert.equal(error.message, TOO_MANY_REQUESTS);
+});
+
+test('an invalid Max tries names the field and its range', async (t) => {
+  answerWith(t, { detail: [{ loc: ['body', 'max_tries'], msg: 'Input should be less than or equal to 50' }] }, 422);
+  await assert.rejects(getVersion(), { message: 'Max tries must be between 1 and 50' });
+});
+
+test('an invalid field without a known range is named with its message', async (t) => {
+  answerWith(t, { detail: [{ loc: ['body', 'word'], msg: 'String should have at least 1 character' }] }, 422);
+  await assert.rejects(getVersion(), { message: 'Guess: String should have at least 1 character' });
+});
+
+test('an HTTP error without a JSON body gives its status code', async (t) => {
+  answerWith(t, 'Bad Gateway', 502);
+  await assert.rejects(submitGuess(SESSION_UUID, 'crane'), {
+    name: 'RequestError',
+    message: 'The server answered with an error (HTTP 502) - try again',
+  });
+});
+
+test('a 200 that is not JSON (a proxy page) is an unreadable answer', async (t) => {
+  answerWith(t, '<html>Maintenance</html>');
+  const error = await getVersion().catch((err) => err);
+  assert.equal(error.kind, RequestFailure.MALFORMED);
+  assert.equal(error.message, 'The server sent an unreadable answer - try again');
+});
+
+test('a timeout says the server took too long, and for how long', async (t) => {
   failWith(t, new DOMException('signal timed out', 'TimeoutError'));
-  await assert.rejects(getVersion(), { message: 'GET /version timed out after 20s' });
+  const error = await getVersion().catch((err) => err);
+  assert.equal(error.kind, RequestFailure.TIMEOUT);
+  assert.equal(error.message, 'The server took too long to answer (over 20s) - try again');
 });
 
-test('a network failure is rethrown unchanged', async (t) => {
-  const offline = new TypeError('fetch failed');
-  failWith(t, offline);
-  await assert.rejects(getVersion(), (err) => err === offline);
+test('a body cut by the timeout is a timeout too, not a raw error', async (t) => {
+  const cut = new DOMException('signal timed out', 'TimeoutError');
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true,
+    status: 200,
+    json: async () => {
+      throw cut;
+    },
+  }));
+  await assert.rejects(getVersion(), { name: 'RequestError', kind: RequestFailure.TIMEOUT });
+});
+
+test('an unreachable server is a network failure, in words', async (t) => {
+  failWith(t, new TypeError('Failed to fetch'));
+  const error = await getVersion().catch((err) => err);
+  assert.equal(error.kind, RequestFailure.NETWORK);
+  assert.equal(error.message, 'Could not reach the server - check your connection, or whether it is running');
+});
+
+test('retryOnce runs a call failing without an answer a second time', async () => {
+  const outcomes = [new RequestError(RequestFailure.NETWORK), 'second'];
+  const call = mock.fn(async () => {
+    const outcome = outcomes.shift();
+    if (outcome instanceof Error) throw outcome;
+    return outcome;
+  });
+  assert.equal(await retryOnce(call), 'second');
+  assert.equal(call.mock.callCount(), 2);
+});
+
+test('retryOnce does not repeat a refusal from the backend', async () => {
+  const call = mock.fn(async () => {
+    throw new ApiError(KNOWN_CODE);
+  });
+  await assert.rejects(retryOnce(call), { name: 'ApiError' });
+  assert.equal(call.mock.callCount(), 1);
+});
+
+test('only SESSION_NOT_FOUND means the session is gone', () => {
+  assert.equal(isSessionGone(new ApiError(ErrorCode.SESSION_NOT_FOUND)), true);
+  assert.equal(isSessionGone(new ApiError(ErrorCode.SESSION_CONFLICT)), false);
+  assert.equal(isSessionGone(new RequestError(RequestFailure.NETWORK)), false);
+});
+
+test('every code the screens react to has its own sentence', () => {
+  for (const code of Object.values(ErrorCode)) assert.notEqual(errorMessage(code), code);
 });
 
 test('the progress stream URL encodes its query values', () => {

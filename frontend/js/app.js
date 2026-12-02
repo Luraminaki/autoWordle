@@ -1,19 +1,20 @@
 // Entry point: resume-vs-setup routing, mounts whichever screen applies.
 
-import { mountSetup, refreshSetup } from './setup.js';
-import { mountGame, showGame } from './game.js';
-import { mountSolve, showSolve } from './solve.js';
-import { getGameSessionStats, ApiError } from './api.js';
+import { mountSetup, refreshSetup, leaveSetup } from './setup.js';
+import { mountGame, showGame, leaveGame } from './game.js';
+import { mountSolve, showSolve, leaveSolve } from './solve.js';
+import { refreshMeta } from './meta.js';
+import { getGameSessionStats, isSessionGone } from './api.js';
 import { GameMode } from './statics.js';
-import { loadSession, clearSession, getThemePreference } from './storage.js';
+import { loadSessionId, clearSession, getThemePreference } from './storage.js';
 import { showToast } from './toast.js';
 import { applyTheme, themeLabel, cycleTheme } from './theme.js';
 import { initHelp } from './help.js';
 
 const screens = {
-  setup: document.getElementById('screen-setup'),
-  game: document.getElementById('screen-game'),
-  solve: document.getElementById('screen-solve'),
+  setup: { el: document.getElementById('screen-setup'), leave: leaveSetup },
+  game: { el: document.getElementById('screen-game'), leave: leaveGame },
+  solve: { el: document.getElementById('screen-solve'), leave: leaveSolve },
 };
 
 const themeToggle = document.getElementById('theme-toggle');
@@ -28,10 +29,13 @@ function initTheme() {
   });
 }
 
+// Shows one screen; every other one is left (keyboard listener, build progress stream...).
 function showScreen(name) {
-  for (const [key, el] of Object.entries(screens)) {
-    el.hidden = key !== name;
+  for (const [key, screen] of Object.entries(screens)) {
+    if (key !== name) screen.leave();
+    screen.el.hidden = key !== name;
   }
+  refreshMeta();
 }
 
 async function goToSetup() {
@@ -39,48 +43,47 @@ async function goToSetup() {
   await refreshSetup();
 }
 
-async function enterGame() {
-  const stored = loadSession();
-  if (!stored) {
-    await goToSetup();
-    return;
+/** Show a session from its server stats, on the screen of its mode. */
+function showSession(stats) {
+  if (stats.game_mode === GameMode.SOLVE) {
+    showScreen('solve');
+    showSolve(stats);
+  } else {
+    showScreen('game');
+    showGame(stats);
   }
+}
 
+/** Load a session from the server and show it; back to setup when that fails. */
+async function enterSession(sessionUuid) {
   let response;
   try {
-    response = await getGameSessionStats(stored.session_uuid);
+    response = await getGameSessionStats(sessionUuid);
   } catch (err) {
-    if (err instanceof ApiError) {
-      // The backend was reached and it says this session is gone (expired,
-      // garbage-collected, deleted elsewhere) - the stored pointer is truly
-      // stale, so discard it.
+    if (isSessionGone(err)) {
+      // The backend says this session is gone (expired, evicted, deleted
+      // elsewhere): the stored pointer is stale, discard it.
       clearSession();
+      showToast('Your previous game has expired - start a new one.');
     } else {
-      // Network/timeout/HTTP failure: the session might still be perfectly
-      // valid server-side, it's just unreachable right now. Don't destroy
-      // the only reference to it - fall back to setup, but a reload can
-      // still resume it once connectivity is back.
-      showToast(`Could not reach the server (${err.message}). Reload to retry resuming your game.`);
+      // Unreachable right now: the session may still be valid server-side, so
+      // keep the only reference to it - a reload can resume it later.
+      showToast(`Could not resume your game: ${err.message}. Reload the page to try again.`);
     }
     await goToSetup();
     return;
   }
-
-  const stats = response.session_stats;
-  if (stats.game_mode === GameMode.SOLVE) {
-    showScreen('solve');
-    showSolve(stored, stats);
-  } else {
-    showScreen('game');
-    await showGame(stored, stats);
-  }
+  showSession(response.session_stats);
 }
 
 initTheme();
 initHelp();
 
-mountSetup(enterGame);
-mountGame({ onExit: goToSetup });
-mountSolve({ onExit: goToSetup });
+const navigation = { onExit: goToSetup, onGone: goToSetup, onResync: showSession };
+mountSetup({ onSessionCreated: enterSession, onSessionResumed: showSession });
+mountGame(navigation);
+mountSolve(navigation);
 
-enterGame();
+const storedSessionId = loadSessionId();
+if (storedSessionId) enterSession(storedSessionId);
+else goToSetup();
