@@ -227,7 +227,10 @@ def _discovered_lengths(lang: str, exhaustive_files: list[pathlib.Path]) -> set[
 
 
 def _lengths_to_load(
-    lang_file: pathlib.Path, discovered_lengths: set[int], default_word_lengths: "Iterable[int]"
+    lang_file: pathlib.Path,
+    discovered_lengths: set[int],
+    default_word_lengths: "Iterable[int]",
+    word_lengths: set[int],
 ) -> set[int]:
     """Word lengths to load for a language: its discovered ones, plus the defaults it has words of.
 
@@ -235,13 +238,13 @@ def _lengths_to_load(
     (`wordle.txt` only has 5-letter words): a default length the list has no
     word of is skipped for that language instead of stopping startup. Logged
     at INFO, not WARNING: with lists of different lengths it is the expected
-    outcome on every boot, not something to fix. The list is only scanned
-    when some default length has no ranking on disk (the usual fresh install).
+    outcome on every boot, not something to fix.
 
     Args:
         lang_file (pathlib.Path): The language's word list.
         discovered_lengths (set[int]): Lengths with a ranking on disk (see `_discovered_lengths`).
         default_word_lengths (Iterable[int]): Lengths every language should be loaded for.
+        word_lengths (set[int]): Lengths the list has at least one word of.
 
     Returns:
         set[int]: The lengths to build a `LangLauncher` for.
@@ -250,7 +253,7 @@ def _lengths_to_load(
     if not missing:
         return discovered_lengths
 
-    absent = missing - word_codec.get_word_lengths(lang_file)
+    absent = missing - word_lengths
     if absent:
         logger.info(
             "No word of length %s in %s: not offered for <%s>",
@@ -301,16 +304,23 @@ def init_lang_app_data(
         use_compendium (bool): Forwarded to every `LangLauncher` built.
 
     Returns:
-        dict[str, dict]: `{lang_stem: {"path", "pre_computed": {word_length: {...}}}}`.
+        dict[str, dict]: `{lang_stem: {"path", "word_lengths", "pre_computed": {word_length:
+        {...}}}}`, `word_lengths` listing every length the word list has words of.
     """
     app_sources: dict[str, dict] = {}
 
     for lang_file in lang_files:
         logger.info("Found language <%s>...", lang_file.stem)
         discovered_lengths = _discovered_lengths(lang_file.stem, exhaustive_files)
-        lengths = _lengths_to_load(lang_file, discovered_lengths, default_word_lengths)
+        # One scan of the list (about 20 ms for the 90k-word fr.txt): the setup screen
+        # offers every length it has words of, even those not loaded yet.
+        word_lengths = word_codec.get_word_lengths(lang_file)
+        lengths = _lengths_to_load(
+            lang_file, discovered_lengths, default_word_lengths, word_lengths
+        )
         app_sources[lang_file.stem] = {
             "path": lang_file if not client else lang_file.name,
+            "word_lengths": sorted(word_lengths),
             "pre_computed": {},
         }
 

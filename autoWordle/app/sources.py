@@ -18,7 +18,7 @@ from autoWordle.modules import helpers, statics, word_codec
 
 if TYPE_CHECKING:
     import pathlib
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,9 @@ def init_app_sources(
 
     if client:
         client_langs = {
-            lang: schemas.LangSourceClient.model_validate(source)
+            lang: schemas.LangSourceClient.model_validate(
+                {**source, "word_lengths": _allowed(conf, source["word_lengths"])}
+            )
             for lang, source in langs_raw.items()
         }
         return schemas.AppSourcesClientView(langs=client_langs, game_modes=game_modes)
@@ -119,7 +121,8 @@ def refresh_lang_launcher_if_stale(
 
     Returns:
         helpers.LangLauncher | None: The (possibly freshly loaded) launcher,
-        or `None` if `lang` isn't known at all.
+        or `None` if `lang` isn't known at all or its list has no word of
+        `word_length`.
     """
     lang_source = app_sources.langs.get(lang)
     if lang_source is None:
@@ -134,8 +137,10 @@ def refresh_lang_launcher_if_stale(
 
     if not words_information_file.exists():
         # Nothing new on disk either - return whatever's already loaded (a
-        # bare, PLAY-only launcher for this length, or None).
-        return precomputed.lang_launcher if precomputed is not None else None
+        # bare, PLAY-only launcher for this length), or load one now.
+        if precomputed is not None:
+            return precomputed.lang_launcher
+        return _install_play_launcher(app_sources, lang, word_length)
 
     with _REFRESH_LOCK:
         # Another thread may have loaded it while this one waited for the lock.
@@ -185,6 +190,58 @@ def install_ranked_launcher(
             path=lang_path, length=word_length, lang_launcher=launcher, has_exhaustive_data=True
         )
     return launcher
+
+
+def _install_play_launcher(
+    app_sources: schemas.AppSources, lang: str, word_length: int
+) -> helpers.LangLauncher | None:
+    """Load a PLAY-only launcher for a length the word list has words of, but not loaded yet.
+
+    Startup only loads `default_word_lengths` and built lengths; a PLAY game
+    needs nothing but the word list, so any other length it has words of is
+    loaded on first use (tens of milliseconds) instead of being refused.
+
+    Args:
+        app_sources (schemas.AppSources): Shared application sources, updated in place.
+        lang (str): Language stem, a known language.
+        word_length (int): Word length, inside the allowed range (checked by the caller).
+
+    Returns:
+        helpers.LangLauncher | None: The launcher, or `None` if the list has no
+        word of this length.
+    """
+    lang_source = app_sources.langs[lang]
+    if word_length not in lang_source.word_lengths:
+        return None
+
+    with _REFRESH_LOCK:
+        # Another thread may have loaded it while this one waited for the lock.
+        entry = lang_source.pre_computed.get(str(word_length))
+        if entry is not None:
+            return entry.lang_launcher
+        logger.info("Loading <%s> at %d letters for PLAY games", lang, word_length)
+        launcher = helpers.LangLauncher(
+            lang_source.path,
+            word_length=word_length,
+            use_compendium=app_sources.config.use_compendium,
+        )
+        lang_source.pre_computed[str(word_length)] = schemas.PrecomputedEntry(
+            path=lang_source.path, length=word_length, lang_launcher=launcher
+        )
+    return launcher
+
+
+def _allowed(config: schemas.AppConfig, word_lengths: "Iterable[int]") -> list[int]:
+    """Keep the word lengths the server accepts, in increasing order.
+
+    Args:
+        config (schemas.AppConfig): The server settings (`min_word_length`..`max_word_length`).
+        word_lengths (Iterable[int]): Lengths a word list has words of.
+
+    Returns:
+        list[int]: The allowed ones, sorted.
+    """
+    return sorted(length for length in word_lengths if config.allows(length))
 
 
 def close_lang_launchers(app_sources: schemas.AppSources) -> None:
@@ -261,7 +318,9 @@ def build_client_view(app_sources: schemas.AppSources) -> schemas.AppSourcesClie
             for word_length_str, entry in list(lang_source.pre_computed.items())
         }
         client_langs[lang] = schemas.LangSourceClient(
-            path=lang_source.path.name, pre_computed=client_pre_computed
+            path=lang_source.path.name,
+            word_lengths=_allowed(app_sources.config, lang_source.word_lengths),
+            pre_computed=client_pre_computed,
         )
 
     return schemas.AppSourcesClientView(langs=client_langs, game_modes=app_sources.game_modes)

@@ -224,6 +224,9 @@ class LangSource(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(arbitrary_types_allowed=True)
 
     path: pathlib.Path
+    # Every length the word list has at least one word of (loaded or not): a
+    # PLAY launcher is loaded on demand for one inside the allowed range.
+    word_lengths: list[int] = Field(default_factory=list)
     pre_computed: dict[str, PrecomputedEntry] = Field(default_factory=dict)
 
 
@@ -250,6 +253,9 @@ class LangSourceClient(BaseModel):
     """Client-safe (JSON-serializable) view of `LangSource`."""
 
     path: str
+    # The lengths the setup screen offers: those the word list has words of,
+    # inside the server's `min_word_length`..`max_word_length`.
+    word_lengths: list[int] = Field(default_factory=list)
     pre_computed: dict[str, PrecomputedEntryClient] = Field(default_factory=dict)
 
 

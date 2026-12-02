@@ -2,6 +2,7 @@
 """Tests for `autoWordle.modules.wordle`."""
 
 import itertools
+import logging
 from typing import TYPE_CHECKING
 
 from autoWordle.modules import computing, helpers, statics, wordle
@@ -9,6 +10,8 @@ from tests.support import build_mini_launcher, encode
 
 if TYPE_CHECKING:
     import pathlib
+
+    import pytest
 
 #: Feedback of a guess that is the answer.
 ALL_EXACT = (statics.StatusLetter.EXACT.value,) * 5
@@ -101,6 +104,18 @@ def test_submit_guess_and_pattern_rejects_invalid_word(tmp_path: "pathlib.Path")
     game = wordle.Wordle(build_mini_launcher(tmp_path))
 
     assert game.submit_guess_and_pattern(NOT_A_WORD, (1, 1, 1, 1, 1)) is None
+
+
+def test_a_refused_solve_guess_is_logged_in_letters(
+    tmp_path: "pathlib.Path", caplog: "pytest.LogCaptureFixture"
+) -> None:
+    """The log names the refused word as typed, not as its encoded letter codes."""
+    game = wordle.Wordle(build_mini_launcher(tmp_path))
+
+    with caplog.at_level(logging.WARNING, logger=wordle.logger.name):
+        _ = game.submit_guess_and_pattern(encode(DISJOINT_GUESS), ALL_EXACT)
+
+    assert [record.getMessage() for record in caplog.records] == ["Word vwxyz is not allowed"]
 
 
 def test_submit_guess_and_pattern_rejects_invalid_pattern(tmp_path: "pathlib.Path") -> None:

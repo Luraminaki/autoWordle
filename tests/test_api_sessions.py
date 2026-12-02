@@ -5,7 +5,9 @@ import importlib.metadata
 from typing import TYPE_CHECKING
 
 import pytest
+from fastapi.testclient import TestClient
 
+from autoWordle import main
 from autoWordle.modules import statics
 from tests.api_support import (
     ACTIVE_GAMES_URL,
@@ -23,6 +25,7 @@ from tests.api_support import (
 )
 from tests.support import (
     ALL_GREEN,
+    DATA_FOLDER,
     DISTRIBUTION,
     GUESS,
     LANG,
@@ -31,10 +34,12 @@ from tests.support import (
     SESSION_TTL_SECONDS,
     UNKNOWN_LANG,
     WORD_LENGTH,
+    write_app_root,
 )
 
 if TYPE_CHECKING:
-    from fastapi.testclient import TestClient
+    import pathlib
+    from collections.abc import Iterator
 
     from autoWordle.webapp import app_state
     from tests.support import FakeClock
@@ -45,6 +50,12 @@ NOT_A_WORD = "zzzzz"
 ONE_TRY = 1
 #: Tries a reset session gets, other than the default 6.
 RESET_TRIES = 3
+#: A second word list beside the mini one, with words of several lengths: 5 (a default
+#: length, loaded at startup), 6 (allowed, not loaded) and 12 (past `max_word_length`).
+MIXED_LANG = "mixed"
+MIXED_WORDS = ("crane", "slate", "planet", "garden", "encyclopedia")
+#: A six-letter word of the mixed list.
+MIXED_SIX_LETTER_GUESS = "garden"
 
 
 def _active_games(client: "TestClient") -> int:
@@ -77,6 +88,7 @@ def test_app_sources_lists_the_mini_list_without_solver_data(client: "TestClient
     assert sources["langs"] == {
         LANG: {
             "path": MINI_WORDS_FILE.name,
+            "word_lengths": [5],
             "pre_computed": {
                 "5": {
                     "path": MINI_WORDS_FILE.name,
@@ -98,6 +110,7 @@ def test_play_session_records_a_submitted_guess(client: "TestClient") -> None:
 
     assert guess["status"] == "SUCCESS"
     assert len(guess["pattern"]) == 5
+    assert guess["current_tries"] == 1
     assert (stats["current_tries"], stats["guesses"], stats["patterns"]) == (
         1,
         [GUESS],
@@ -147,6 +160,44 @@ def test_create_refuses_a_language_or_length_without_a_word_list(
     body = create_session(client, lang=lang, word_length=word_length)
 
     assert (body["status"], body["error"]) == ("ERROR", "UNAVAILABLE_LANGUAGE_LENGTH")
+
+
+@pytest.fixture(name="mixed_client")
+def mixed_client_fixture(tmp_path: "pathlib.Path") -> "Iterator[TestClient]":
+    """Start the app on an app root holding the mini list and the mixed-length list.
+
+    Args:
+        tmp_path (pathlib.Path): Pytest's per-test temporary directory.
+
+    Yields:
+        TestClient: A client of the started application.
+    """
+    root = write_app_root(tmp_path)
+    mixed_list = (root / DATA_FOLDER / MIXED_LANG).with_suffix(MINI_WORDS_FILE.suffix)
+    _ = mixed_list.write_text("\n".join(MIXED_WORDS), encoding="utf-8")
+    with TestClient(main.create_app(root, setup_logging=False)) as test_client:
+        yield test_client
+
+
+def test_app_sources_offer_every_allowed_length_a_list_has(mixed_client: "TestClient") -> None:
+    """`word_lengths` lists each length with words inside the allowed range, loaded or not."""
+    sources = mixed_client.get(APP_SOURCES_URL).json()["app_sources"]
+
+    assert sources["langs"][MIXED_LANG]["word_lengths"] == [5, 6]
+    assert list(sources["langs"][MIXED_LANG]["pre_computed"]) == ["5"]
+
+
+def test_a_play_game_loads_a_length_not_loaded_at_startup(mixed_client: "TestClient") -> None:
+    """PLAY needs only the word list: a length it has words of is loaded on first use."""
+    created = create_session(mixed_client, lang=MIXED_LANG, word_length=6)
+
+    guess = post_session(
+        mixed_client, SUBMIT_URL, created["session_uuid"], word=MIXED_SIX_LETTER_GUESS
+    )
+    sources = mixed_client.get(APP_SOURCES_URL).json()["app_sources"]
+
+    assert guess["status"] == "SUCCESS"
+    assert sources["langs"][MIXED_LANG]["pre_computed"]["6"]["has_exhaustive_data"] is False
 
 
 def test_delete_game_session_forgets_the_session(client: "TestClient") -> None:

@@ -145,9 +145,14 @@ class SubmitGuessRequest(BaseModel):
 
 
 class SubmitGuessResponse(StatusResponse):
-    """Response body for `POST /submit_guess`."""
+    """Response body for `POST /submit_guess`.
+
+    `current_tries` counts this guess: a client expecting another count (a guess
+    made from another tab) knows its board is stale and reloads the session.
+    """
 
     pattern: str | None = None
+    current_tries: int | None = None
 
 
 class PrecomputeRequest(BaseModel):

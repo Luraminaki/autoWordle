@@ -77,21 +77,36 @@ def test_init_lang_app_data_skips_a_default_length_the_list_has_no_word_of(
     )
 
 
-def test_init_lang_app_data_keeps_a_discovered_length_without_scanning(
+def test_init_lang_app_data_scans_each_word_list_once(
     tmp_path: "pathlib.Path", monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A default length that already has a ranking on disk needs no scan of the word list."""
+    """One scan gives both the lengths offered and the default lengths to load."""
     lang_launcher = build_mini_launcher(tmp_path)
     _, marker = word_codec.get_data_paths(lang_launcher.words_file, WORD_LENGTH)
+    scan = word_codec.get_word_lengths
     scanned: list[pathlib.Path] = []
-    monkeypatch.setattr(word_codec, "get_word_lengths", scanned.append)
+
+    def recording_scan(path: "pathlib.Path") -> set[int]:
+        """Record the scanned file, then scan it.
+
+        Args:
+            path (pathlib.Path): Word list file.
+
+        Returns:
+            set[int]: Its word lengths.
+        """
+        scanned.append(path)
+        return scan(path)
+
+    monkeypatch.setattr(word_codec, "get_word_lengths", recording_scan)
 
     app_sources = helpers.init_lang_app_data(
         [lang_launcher.words_file], [marker], default_word_lengths=[WORD_LENGTH], client=True
     )
 
     assert app_sources[LANG]["pre_computed"]["5"]["has_exhaustive_data"] is True
-    assert scanned == []
+    assert app_sources[LANG]["word_lengths"] == [5]
+    assert scanned == [lang_launcher.words_file]
 
 
 #: The mini list's exhaustive ranking as the compendium pipeline wrote it before the on-the-fly

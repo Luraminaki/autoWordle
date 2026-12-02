@@ -420,4 +420,8 @@ def submit_guess(
         return error_response(response_type, statics.ErrorCode.INVALID_WORD)
     if not state.sessions.save(session):
         return error_response(response_type, statics.ErrorCode.SESSION_CONFLICT)
-    return response_type(status=statics.StatusFunction.SUCCESS, pattern=pattern)
+    return response_type(
+        status=statics.StatusFunction.SUCCESS,
+        pattern=pattern,
+        current_tries=session.meta.current_tries,
+    )

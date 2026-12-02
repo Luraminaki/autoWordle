@@ -187,7 +187,7 @@ def get_word_to_guess(session: GameSession) -> str:
     Returns:
         str: The word to guess.
     """
-    return "".join(chr(ord_letter + session.game.shift) for ord_letter in session.game.word)
+    return session.game.spell(session.game.word)
 
 
 def _build_guess_stats(

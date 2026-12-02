@@ -100,6 +100,17 @@ class Wordle:
 
         return len(pattern) != self.language_launcher.word_length or foreign_found
 
+    def spell(self, word: computing.Tord) -> str:
+        """Spell an encoded word in letters (logs, the revealed answer).
+
+        Args:
+            word (computing.Tord): Encoded word (letter ordinals minus `shift`).
+
+        Returns:
+            str: The word.
+        """
+        return "".join(chr(ord_letter + self.shift) for ord_letter in word)
+
     def _draw_new_game(self) -> GameState:
         """Draw a random target word, with the whole word list as candidates.
 
@@ -138,7 +149,7 @@ class Wordle:
             no candidate (the game is then left unchanged).
         """
         if self._is_invalid_word(guess):
-            logger.warning("Word %s is not allowed", guess)
+            logger.warning("Word %s is not allowed", self.spell(guess))
             return None
 
         if self._is_invalid_pattern(pattern):
@@ -197,8 +208,7 @@ class Wordle:
             computing.Tord | None: Resulting pattern, or `None` if `guess` isn't a valid word.
         """
         if self._is_invalid_word(guess):
-            guess_str = "".join(chr(ord_letter + self.shift) for ord_letter in guess)
-            logger.warning("Word %s is not allowed", guess_str)
+            logger.warning("Word %s is not allowed", self.spell(guess))
             return None
 
         pattern = computing.compute_pattern(guess=guess, word=self.word)
