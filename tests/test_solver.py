@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.modules.solver`, checked against an independent rules-based oracle."""
 
-# ==================================================================================================
 import itertools
 import math
 from collections import Counter
@@ -10,8 +9,7 @@ import numpy as np
 import pytest
 
 from autoWordle.modules import computing, solver, statics
-
-# ==================================================================================================
+from tests.support import ENTROPY_TOLERANCE
 
 #: Letter offset of the `word_codec` encoding (`ord("a") - 10`); only `LangLauncher` instances
 #: carry it, there is no module constant to import.
@@ -26,8 +24,6 @@ GREEN = "🟩"
 YELLOW = "🟨"
 #: See `GREEN`.
 GREY = "⬛"
-#: Tolerance for entropies computed two different ways (summation order differs).
-ENTROPY_TOLERANCE = 1e-12
 
 
 def oracle_feedback(guess: str, answer: str) -> str:

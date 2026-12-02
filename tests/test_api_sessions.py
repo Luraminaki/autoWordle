@@ -19,7 +19,7 @@ from tests.api_support import (
     new_session,
     post_session,
 )
-from tests.support import DISTRIBUTION, LANG, MINI_WORDS_FILE, SESSION_TTL_SECONDS
+from tests.support import ALL_GREEN, DISTRIBUTION, GUESS, LANG, MINI_WORDS_FILE, SESSION_TTL_SECONDS
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -27,16 +27,12 @@ if TYPE_CHECKING:
     from autoWordle.webapp import app_state
     from tests.support import FakeClock
 
-#: A mini word, guessed in the PLAY games.
-GUESS = "crane"
 #: Not a word of the mini list, though five letters long.
 NOT_A_WORD = "zzzzz"
 #: Tries of a session that ends after its first guess.
 ONE_TRY = 1
 #: Tries a reset session gets, other than the default 6.
 RESET_TRIES = 3
-#: Feedback for a guess that is the answer.
-ALL_GREEN = "🟩🟩🟩🟩🟩"
 
 
 def _active_games(client: "TestClient") -> int:

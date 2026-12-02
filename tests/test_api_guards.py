@@ -28,14 +28,10 @@ from tests.api_support import (
     progress_events,
     request_precompute,
 )
-from tests.support import DISTRIBUTION, LANG, MAX_SESSIONS, WORD_LENGTH
+from tests.support import DISTRIBUTION, GUESS, GUESS_VS_TABLE, LANG, MAX_SESSIONS, WORD_LENGTH
 
 #: A word length above the default `max_word_length` (8); 21 used to exhaust the server's memory.
 OVERSIZED_LENGTH = 21
-#: A mini word used as a guess.
-GUESS = "crane"
-#: The pattern `GUESS` gets against "table": only "table" in the mini list produces it.
-GUESS_VS_ANSWER = "⬛⬛🟨⬛🟩"
 #: All-miss for `GUESS`: every mini word shares a letter with "crane", so no word produces it.
 IMPOSSIBLE_PATTERN = "⬛⬛⬛⬛⬛"
 #: A pattern with a character that isn't one of the three feedback emoji.
@@ -126,7 +122,7 @@ def test_unknown_session_is_reported_as_not_found(
 def test_unknown_session_on_guess_routes_is_reported_as_not_found(client: TestClient) -> None:
     """The guess routes report an unknown session the same way."""
     submit = post_session(client, SUBMIT_URL, UNKNOWN_UUID, word=GUESS)
-    stats = post_session(client, GUESS_STATS_URL, UNKNOWN_UUID, word=GUESS, pattern=GUESS_VS_ANSWER)
+    stats = post_session(client, GUESS_STATS_URL, UNKNOWN_UUID, word=GUESS, pattern=GUESS_VS_TABLE)
 
     assert submit["error"] == "SESSION_NOT_FOUND"
     assert stats["error"] == "SESSION_NOT_FOUND"
@@ -176,7 +172,7 @@ def test_impossible_pattern_leaves_the_session_usable(client: TestClient) -> Non
         client, GUESS_STATS_URL, session_uuid, word=GUESS, pattern=IMPOSSIBLE_PATTERN
     )
     corrected = post_session(
-        client, GUESS_STATS_URL, session_uuid, word=GUESS, pattern=GUESS_VS_ANSWER
+        client, GUESS_STATS_URL, session_uuid, word=GUESS, pattern=GUESS_VS_TABLE
     )
 
     assert refused["guess_stats"] is None
@@ -311,3 +307,45 @@ def test_precompute_rate_limit_is_stricter_and_separate(
 
     assert [first.status_code, second.status_code, other_route.status_code] == [200, 429, 200]
     assert second.json() == {"detail": TOO_MANY_REQUESTS}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (RESET_URL, statics.GameMode.GAME_MODE_PLAY, {}),
+        (SUBMIT_URL, statics.GameMode.GAME_MODE_PLAY, {"word": GUESS}),
+        # Guess statistics are only saved in a solver mode.
+        (
+            GUESS_STATS_URL,
+            statics.GameMode.GAME_MODE_SOLVE,
+            {"word": GUESS, "pattern": GUESS_VS_TABLE},
+        ),
+    ],
+)
+def test_a_lost_update_is_reported_as_a_conflict(
+    client: TestClient,
+    state: app_state.AppState,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[str, statics.GameMode, dict],
+) -> None:
+    """When another request saved the session first, the route answers SESSION_CONFLICT."""
+    url, game_mode, fields = case
+    build_solver_data(client)
+    session_uuid = new_session(client, game_mode)
+
+    def lose_the_race(_session: models.GameSession) -> bool:
+        """Stand in for the store's `save`, as if a concurrent request saved first.
+
+        Args:
+            _session (models.GameSession): Ignored.
+
+        Returns:
+            bool: Always `False` (nothing written).
+        """
+        return False
+
+    monkeypatch.setattr(state.sessions, "save", lose_the_race)
+
+    body = post_session(client, url, session_uuid, **fields)
+
+    assert (body["status"], body["error"]) == ("ERROR", "SESSION_CONFLICT")

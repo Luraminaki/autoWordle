@@ -1,55 +1,61 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.modules.word_codec`."""
 
-# ===================================================================================================
-import pathlib
+from typing import TYPE_CHECKING
 
 from autoWordle.modules import word_codec
+from tests.support import decode, encode
 
-# ===================================================================================================
+if TYPE_CHECKING:
+    import pathlib
 
-SHIFT = 87
+#: Decimal digits per letter when packing a word into an int.
+PACKING_UNITS = 100
 
 
-def test_get_words_list_filters_by_length_and_normalizes(tmp_path: pathlib.Path) -> None:
+def test_letter_shift_encodes_the_alphabet_on_two_digits() -> None:
+    """`a` encodes as 10 and `z` as 35: every letter packs as exactly two decimal digits."""
+    assert (encode("a"), encode("z")) == ((10,), (35,))
+
+
+def test_get_words_list_filters_by_length_and_normalizes(tmp_path: "pathlib.Path") -> None:
+    """Accents and case are normalized; wrong lengths and non-letters are dropped."""
     words_file = tmp_path / "words.txt"
-    # "Étude" accented/uppercase should normalize to "etude"; "abc" and
-    # "toolong" should be filtered out by length; "not-a-word" by isalpha().
     _ = words_file.write_text("crane\nÉtude\nabc\ntoolong\nnot-a-word\n", encoding="utf-8")
 
-    words = word_codec.get_words_list(words_file, 5, SHIFT)
+    words = word_codec.get_words_list(words_file, 5, word_codec.LETTER_SHIFT)
 
-    decoded = {"".join(chr(letter + SHIFT) for letter in word) for word in words}
-    assert decoded == {"crane", "etude"}
+    assert {decode(word) for word in words} == {"crane", "etude"}
 
 
-def test_get_words_list_missing_file_returns_empty(tmp_path: pathlib.Path) -> None:
-    assert word_codec.get_words_list(tmp_path / "missing.txt", 5, SHIFT) == set()
+def test_get_words_list_missing_file_returns_empty(tmp_path: "pathlib.Path") -> None:
+    """A missing list yields no word instead of raising."""
+    assert word_codec.get_words_list(tmp_path / "missing.txt", 5, word_codec.LETTER_SHIFT) == set()
 
 
 def test_tord_int_round_trip() -> None:
-    word = tuple(ord(letter) - SHIFT for letter in "crane")
-    packed = word_codec.tord_to_int(word, 100)
-    assert word_codec.tord_from_int(packed, len(word), 100) == word
+    """Packing a word into an int and back gives the same word."""
+    word = encode("crane")
+
+    packed = word_codec.tord_to_int(word, PACKING_UNITS)
+
+    assert packed == 1227102314
+    assert word_codec.tord_from_int(packed, len(word), PACKING_UNITS) == word
 
 
-def test_get_data_paths_naming_convention(tmp_path: pathlib.Path) -> None:
-    words_file = tmp_path / "wordle.txt"
-    cache_file, words_information_file = word_codec.get_data_paths(words_file, 5)
+def test_get_data_paths_naming_convention(tmp_path: "pathlib.Path") -> None:
+    """Sidecar files sit next to the list, named after it and the word length."""
+    cache_file, words_information_file = word_codec.get_data_paths(tmp_path / "wordle.txt", 5)
 
-    assert cache_file.name == "wordle_5_compendium.sqlite"
-    assert words_information_file.name == "wordle_5_info.csv"
-    assert cache_file.parent == tmp_path
+    assert cache_file == tmp_path / "wordle_5_compendium.sqlite"
+    assert words_information_file == tmp_path / "wordle_5_info.csv"
 
 
-def test_save_and_load_words_information_round_trip(tmp_path: pathlib.Path) -> None:
-    words_information = [
-        (tuple(ord(letter) - SHIFT for letter in "crane"), 5.87321),
-        (tuple(ord(letter) - SHIFT for letter in "slate"), 4.12345),
-    ]
+def test_save_and_load_words_information_round_trip(tmp_path: "pathlib.Path") -> None:
+    """A ranking written to CSV reads back identical."""
+    words_information = [(encode("crane"), 5.87321), (encode("slate"), 4.12345)]
     path = tmp_path / "info.csv"
 
-    word_codec.save_words_information(path, words_information, SHIFT)
-    loaded = word_codec.load_words_information(path, SHIFT)
+    word_codec.save_words_information(path, words_information, word_codec.LETTER_SHIFT)
 
-    assert loaded == words_information
+    assert word_codec.load_words_information(path, word_codec.LETTER_SHIFT) == words_information

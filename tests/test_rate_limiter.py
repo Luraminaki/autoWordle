@@ -1,87 +1,116 @@
 #!/usr/bin/env python3
 """Unit tests for `autoWordle.app.rate_limiter.RateLimiter`."""
 
-# ===================================================================================================
+import time
+
 import pytest
 
 from autoWordle.app import rate_limiter
+from tests.support import FakeClock
 
-# ===================================================================================================
+#: A client address used as the limiter key.
+CLIENT_A = "client-a"
+#: Another client.
+CLIENT_B = "client-b"
+#: Window of the limiters in these tests.
+WINDOW_SECONDS = 10.0
+#: A step past the window: every earlier hit has left it.
+PAST_WINDOW = WINDOW_SECONDS + 0.1
+#: A step inside the window.
+INSIDE_WINDOW = WINDOW_SECONDS - 1.0
+#: Hits allowed per window, comfortably above what the sweep tests make.
+ROOMY_LIMIT = 5
+
+
+def _tracked_keys(limiter: rate_limiter.RateLimiter) -> set[str]:
+    """List the keys the limiter still holds hits for.
+
+    The sweep exists only to bound memory: nothing public observes it, so this
+    reads the private table on purpose.
+
+    Args:
+        limiter (rate_limiter.RateLimiter): The limiter.
+
+    Returns:
+        set[str]: Its tracked keys.
+    """
+    return set(limiter._hits)  # pyright: ignore[reportPrivateUsage]  # pylint: disable=protected-access  # see docstring
+
+
+@pytest.fixture(name="monotonic")
+def monotonic_fixture(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """Replace `time.monotonic` (the limiter's clock) with one that only moves when told.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Restores the real clock afterwards.
+
+    Returns:
+        FakeClock: The clock to advance.
+    """
+    fake = FakeClock()
+    monkeypatch.setattr(time, "monotonic", fake)
+    return fake
 
 
 def test_allow_under_limit_returns_true() -> None:
-    limiter = rate_limiter.RateLimiter(limit=3, window_seconds=60.0)
+    """Every hit up to the limit is allowed."""
+    limiter = rate_limiter.RateLimiter(limit=3, window_seconds=WINDOW_SECONDS)
 
-    assert limiter.allow("client-a") is True
-    assert limiter.allow("client-a") is True
-    assert limiter.allow("client-a") is True
+    assert [limiter.allow(CLIENT_A) for _ in range(3)] == [True, True, True]
 
 
 def test_allow_blocks_once_limit_reached() -> None:
-    limiter = rate_limiter.RateLimiter(limit=2, window_seconds=60.0)
+    """The hit past the limit is refused."""
+    limiter = rate_limiter.RateLimiter(limit=2, window_seconds=WINDOW_SECONDS)
 
-    assert limiter.allow("client-a") is True
-    assert limiter.allow("client-a") is True
-    assert limiter.allow("client-a") is False
+    assert [limiter.allow(CLIENT_A) for _ in range(3)] == [True, True, False]
 
 
 def test_allow_tracks_keys_independently() -> None:
-    limiter = rate_limiter.RateLimiter(limit=1, window_seconds=60.0)
+    """Each key has its own budget."""
+    limiter = rate_limiter.RateLimiter(limit=1, window_seconds=WINDOW_SECONDS)
 
-    assert limiter.allow("client-a") is True
-    assert limiter.allow("client-b") is True  # a different key, unaffected by client-a's budget
-    assert limiter.allow("client-a") is False
-    assert limiter.allow("client-b") is False
-
-
-def test_allow_window_slides(monkeypatch: pytest.MonkeyPatch) -> None:
-    limiter = rate_limiter.RateLimiter(limit=1, window_seconds=10.0)
-    now = [1000.0]
-    monkeypatch.setattr(rate_limiter.time, "monotonic", lambda: now[0])
-
-    assert limiter.allow("client-a") is True
-    assert limiter.allow("client-a") is False  # still within the 10s window
-
-    now[0] += 10.1  # window has fully elapsed
-    assert limiter.allow("client-a") is True
+    assert [limiter.allow(key) for key in (CLIENT_A, CLIENT_B, CLIENT_A, CLIENT_B)] == [
+        True,
+        True,
+        False,
+        False,
+    ]
 
 
-def test_abandoned_keys_are_swept_after_a_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Regression test: a key that makes one request and never returns used to
-    # leave a permanent dict entry for the life of the process - only a key
-    # that gets looked up again ever had its own deque trimmed.
-    now = [1000.0]
-    monkeypatch.setattr(rate_limiter.time, "monotonic", lambda: now[0])
-    limiter = rate_limiter.RateLimiter(limit=5, window_seconds=10.0)
+def test_allow_window_slides(monotonic: FakeClock) -> None:
+    """Once the window has passed, the key is allowed again."""
+    limiter = rate_limiter.RateLimiter(limit=1, window_seconds=WINDOW_SECONDS)
+    first = limiter.allow(CLIENT_A)
+    refused = limiter.allow(CLIENT_A)
 
-    assert limiter.allow("client-a") is True
-    assert "client-a" in limiter._hits
+    monotonic.advance(PAST_WINDOW)
 
-    # A different key's call, well past client-a's window, is what actually
-    # triggers the sweep - client-a itself is never looked up again.
-    now[0] += 10.1
-    assert limiter.allow("client-b") is True
-
-    assert "client-a" not in limiter._hits
-    assert "client-b" in limiter._hits
+    assert (first, refused, limiter.allow(CLIENT_A)) == (True, False, True)
 
 
-def test_sweep_does_not_remove_keys_still_within_their_window(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    now = [1000.0]
-    monkeypatch.setattr(rate_limiter.time, "monotonic", lambda: now[0])
-    limiter = rate_limiter.RateLimiter(limit=5, window_seconds=10.0)
+def test_abandoned_keys_are_swept_after_a_window(monotonic: FakeClock) -> None:
+    """A key that never comes back is dropped, triggered by another key's request.
 
-    assert limiter.allow("client-a") is True  # now=1000.0
+    It used to stay in memory for the life of the process.
+    """
+    limiter = rate_limiter.RateLimiter(limit=ROOMY_LIMIT, window_seconds=WINDOW_SECONDS)
+    _ = limiter.allow(CLIENT_A)
 
-    now[0] += 9.0  # not due for a sweep yet (9 < 10)
-    assert (
-        limiter.allow("client-a") is True
-    )  # client-a hits again, refreshing its last-hit timestamp to 1009.0
+    monotonic.advance(PAST_WINDOW)
+    _ = limiter.allow(CLIENT_B)
 
-    now[0] += 2.0  # now=1011.0 - a sweep is now due (11 >= 10 since construction)
-    assert limiter.allow("client-b") is True  # triggers it
+    assert _tracked_keys(limiter) == {CLIENT_B}
 
-    # client-a's most recent hit is only 2s old at this point - well within its own 10s window, so not swept.
-    assert "client-a" in limiter._hits
+
+def test_sweep_does_not_remove_keys_still_within_their_window(monotonic: FakeClock) -> None:
+    """A sweep keeps a key whose latest hit is recent, even if its first one is old."""
+    limiter = rate_limiter.RateLimiter(limit=ROOMY_LIMIT, window_seconds=WINDOW_SECONDS)
+    _ = limiter.allow(CLIENT_A)
+    monotonic.advance(INSIDE_WINDOW)
+    _ = limiter.allow(CLIENT_A)
+
+    monotonic.advance(PAST_WINDOW - INSIDE_WINDOW)
+    _ = limiter.allow(CLIENT_B)
+
+    assert _tracked_keys(limiter) == {CLIENT_A, CLIENT_B}

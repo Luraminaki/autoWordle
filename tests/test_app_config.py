@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.app.schemas.AppConfig` validation."""
 
-# ==================================================================================================
 import json
 import pathlib
 
@@ -9,8 +8,6 @@ import pytest
 from pydantic import ValidationError
 
 from autoWordle.app import schemas
-
-# ==================================================================================================
 
 #: The repository's own `config.json`, which must keep validating.
 REPO_CONFIG = pathlib.Path(__file__).parents[1] / "config.json"

@@ -14,17 +14,13 @@ from tests.api_support import (
     new_session,
     post_session,
 )
-from tests.support import MINI_WORD_COUNT
+from tests.support import ALL_GREEN, GUESS, MINI_WORD_COUNT
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
-#: The guess whose feedback is reported in SOLVE mode.
-GUESS = "crane"
 #: What `GUESS` gets against "level" or "tests": the only two mini words producing it.
 TWO_LEFT_PATTERN = "⬛⬛⬛⬛🟨"
-#: Feedback for a guess that is the answer.
-ALL_GREEN = "🟩🟩🟩🟩🟩"
 #: The mini list's best opening, with its entropy rounded as the API reports it.
 BEST_OPENING = {"crane": 3.80583}
 #: Information of the whole mini list before any guess: log2(20) bits.
@@ -33,7 +29,14 @@ FULL_POOL_INFORMATION = 4.321928094887363
 
 @pytest.fixture(name="solve_session")
 def solve_session_fixture(client: "TestClient") -> str:
-    """A SOLVE session on the mini list, its ranking built first."""
+    """Create a SOLVE session on the mini list, its ranking built first.
+
+    Args:
+        client (TestClient): The test client.
+
+    Returns:
+        str: The session's UUID.
+    """
     build_solver_data(client)
     return new_session(client, statics.GameMode.GAME_MODE_SOLVE)
 

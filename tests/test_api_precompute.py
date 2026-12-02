@@ -9,7 +9,7 @@ from autoWordle.app import precompute_jobs, precompute_store
 from autoWordle.modules import helpers, statics
 from autoWordle.webapp import precompute_views
 from tests.api_support import new_session, progress_events, request_precompute
-from tests.support import LANG, OTHER_WORD_LENGTH, WORD_LENGTH
+from tests.support import LANG, OTHER_WORD_LENGTH, UNKNOWN_LANG, WORD_LENGTH
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -18,8 +18,6 @@ if TYPE_CHECKING:
     from autoWordle.webapp import app_state
     from tests.support import FakeClock
 
-#: A language no word list provides.
-UNKNOWN_LANG = "klingon"
 #: Raised by the failing build: an internal path the client must never see.
 SECRET_PATH_ERROR = r"Permission denied: C:\secret\internal\path\wordle_en.txt"
 #: Progress the running job reports while another one waits behind it.
@@ -72,6 +70,22 @@ def _failing_launcher(*_args: object, **_kwargs: object) -> helpers.LangLauncher
         PermissionError: Always, with an internal path in its message.
     """
     raise PermissionError(13, SECRET_PATH_ERROR)
+
+
+def _stall_behind_a_dead_worker(
+    state: "app_state.AppState", clock: "FakeClock", running: int, queued: int
+) -> None:
+    """Queue one mini-list job behind another, then let the running one go stale.
+
+    Args:
+        state (app_state.AppState): The started app's state.
+        clock (FakeClock): The fake clock, moved past the stale timeout.
+        running (int): Word length of the job whose worker died.
+        queued (int): Word length of the job waiting behind it.
+    """
+    _ = state.jobs.request(LANG, running)
+    _ = state.jobs.request(LANG, queued)
+    clock.advance(precompute_store.STALE_TIMEOUT_SECONDS + 1)
 
 
 def _status(state: "app_state.AppState", word_length: int) -> statics.PrecomputeStatus:
@@ -200,9 +214,7 @@ def test_precompute_reclaims_a_stale_job_and_schedules_the_promoted_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A crashed worker's job is failed and the job queued behind it is actually started."""
-    _ = state.jobs.request(LANG, WORD_LENGTH)
-    _ = state.jobs.request(LANG, OTHER_WORD_LENGTH)
-    clock.advance(precompute_store.STALE_TIMEOUT_SECONDS + 1)
+    _stall_behind_a_dead_worker(state, clock, running=WORD_LENGTH, queued=OTHER_WORD_LENGTH)
     recorder = _Recorder()
     monkeypatch.setattr(precompute_jobs, "run_precompute_job", recorder)
 
@@ -287,9 +299,7 @@ def test_progress_stream_restarts_a_queue_stuck_behind_a_dead_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An open stream fails the stale job and runs the one queued behind it until done."""
-    _ = state.jobs.request(LANG, OTHER_WORD_LENGTH)
-    _ = state.jobs.request(LANG, WORD_LENGTH)
-    clock.advance(precompute_store.STALE_TIMEOUT_SECONDS + 1)
+    _stall_behind_a_dead_worker(state, clock, running=OTHER_WORD_LENGTH, queued=WORD_LENGTH)
     recorder = _Recorder(state.jobs)
     monkeypatch.setattr(precompute_jobs, "run_precompute_job", recorder)
 

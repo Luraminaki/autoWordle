@@ -28,7 +28,7 @@ from tests.api_support import (
     progress_events,
     request_precompute,
 )
-from tests.support import LANG, OTHER_WORD_LENGTH, WORD_LENGTH
+from tests.support import GUESS, GUESS_VS_TABLE, LANG, OTHER_WORD_LENGTH, WORD_LENGTH
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -69,10 +69,6 @@ PRECOMPUTE_FIELDS = {"job_status", "queue_position"}
 SSE_EVENT_FIELDS = {"status", "error", "position", "fraction_done", "eta_seconds"}
 #: The running job's fields a queued event carries, read by `precompute.js`.
 SSE_CURRENT_JOB_FIELDS = {"lang", "word_length", "fraction_done", "eta_seconds"}
-#: A guess played in the contract games.
-GUESS = "crane"
-#: A pattern some mini word produces for `GUESS` ("table").
-PATTERN = "⬛⬛🟨⬛🟩"
 
 
 def _missing(expected: set[str], body: dict) -> set[str]:
@@ -133,7 +129,7 @@ def test_solver_routes_answer_the_fields_the_hints_panel_reads(client: "TestClie
     solve_uuid = new_session(client, statics.GameMode.GAME_MODE_SOLVE)
 
     hints = post_session(client, INITIAL_HINTS_URL, session_uuid)["guess_stats"]
-    stats = post_session(client, GUESS_STATS_URL, solve_uuid, word=GUESS, pattern=PATTERN)
+    stats = post_session(client, GUESS_STATS_URL, solve_uuid, word=GUESS, pattern=GUESS_VS_TABLE)
 
     assert _missing(GUESS_STATS_FIELDS, hints) == set()
     assert _missing(GUESS_STATS_FIELDS, stats["guess_stats"]) == set()
