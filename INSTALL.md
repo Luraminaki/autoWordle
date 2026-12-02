@@ -187,6 +187,12 @@ than its container reports (see [Overriding settings](#overriding-settings)).
 **Logs**: read them in Render's log stream (the console output). The
 `autoWordle.<pid>.log` files are written too, but on the ephemeral disk.
 
+**Caching**: the app sets its own `Cache-Control` headers (stylesheets and
+modules under content-hashed URLs cached for a year, `index.html`
+revalidated, API answers never stored - see
+[ARCHITECTURE](README.md#architecture)), so a deploy reaches every browser
+on its next page load with no cache to purge. Nothing to configure on Render.
+
 ## config.json reference
 
 Validated by `autoWordle/app/schemas.py`'s `AppConfig` at startup, after

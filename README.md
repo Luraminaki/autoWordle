@@ -45,6 +45,19 @@ serves `frontend/` as static files - a plain HTML/CSS/JS app with no build
 step (native ES modules), so nothing needs installing or compiling to run it.
 The frontend is same-origin, so there's no CORS middleware.
 
+**Caching** (`webapp/frontend.py`): at startup the server hashes every
+stylesheet and module of `frontend/` and serves `index.html` rewritten with
+`?v=<content hash>` URLs: its stylesheet and entry script links, an import
+map sending each module's plain URL to its versioned one, and a
+`modulepreload` link per module (so they download in parallel). The list
+comes from the files: a new module needs no edit. A versioned URL is cached
+for a year (`public, max-age=31536000, immutable`); `index.html` (with an
+ETag), the icon, the manifest and any URL without the current version are
+`no-cache` (revalidated, so a deploy is picked up at once); API answers are
+`no-store`, the progress stream `no-cache`. A module missing from the map
+(added while the server runs) still loads, unversioned. Restart the server
+after editing a frontend file so its version changes.
+
 Everything the routes share (the loaded word lists and solver data, both
 SQLite stores, the rate limiters) is built once at startup in
 `webapp/app_state.py` and injected into each route; importing the package
@@ -199,14 +212,14 @@ served at `/docs`.
 | `/version` | GET | - | Report the running app version |
 | `/get_active_games` | GET | - | Garbage-collect expired sessions, report the active count |
 | `/get_app_sources` | GET | - | Report the languages, the word lengths each list has words of within `min_word_length`..`max_word_length` (`word_lengths`), the loaded ones and which have solver data (`pre_computed`), and the game modes |
-| `/create_game_session` | POST | any | Start a session: `lang`, `word_length`, optional `max_tries` (default `6`, at most `50`) and `game_mode` (default `GAME_MODE_PLAY`). Play works at any length of `word_lengths` (one not loaded yet is loaded on first use) |
+| `/create_game_session` | POST | any | Start a session: `lang`, `word_length`, optional `max_tries` (default `6`, at most `50`) and `game_mode` (default `GAME_MODE_PLAY`). Play works at any length of `word_lengths` (one not loaded yet is loaded on first use). Answers the `session_uuid` and the new session's `session_stats` |
 | `/reset_game_session` | POST | any | Restart a session (`session_uuid`, optional `game_mode`/`max_tries`, same defaults); same mode check as creation |
 | `/delete_game_session` | POST | any | Delete a session (succeeds even if it doesn't exist) |
 | `/get_game_session_stats` | POST | any | Report a session's mode/tries/guesses/patterns |
 | `/get_word_to_guess` | POST | any | Reveal the hidden word - a deliberate debug cheat, in every mode |
 | `/submit_guess` | POST | Play, Assisted | Submit a guess (`word`), get back its emoji pattern and the session's `current_tries` (counting it: a client expecting another count knows another tab played) |
-| `/get_initial_hints` | POST | Assisted | Solver hints before the first guess (`guess_stats` is `null` in other modes) |
-| `/get_guess_stats` | POST | Solve, Assisted | Narrow the pool with a guess and its pattern (`word`, `pattern`), get solver statistics (`null` in Play mode, or when no candidate matches - the session is then left unchanged) |
+| `/get_initial_hints` | POST | Assisted | Solver hints before the first guess (`guess_stats` is `null` in other modes; same shape as below) |
+| `/get_guess_stats` | POST | Solve, Assisted | Narrow the pool with a guess and its pattern (`word`, `pattern`), get solver statistics (`null` in Play mode, or when no candidate matches - the session is then left unchanged): `pool_size` candidates of which `pool_words` lists the best 12, `elimination_suggestions` with the best 5 of each group and `elimination_counts` with each group's size, `pool_letters`/`pool_letters_dupes`, `best_guess` and `information` (bits left) |
 | `/precompute` | POST | - | Build (or join the build of) the solver data for `lang`/`word_length` |
 | `/precompute_progress` | GET | - | SSE stream of a build's progress/ETA (`?lang=...&word_length=...`) until it ends |
 

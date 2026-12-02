@@ -197,6 +197,30 @@
     `hints.css`, `modal.css`), with one light/dark palette (`light-dark()`),
     and the game screen's guess flow was split up (ESLint's complexity
     exception is gone).
+  - **Faster pages and hints** (measured on a throttled phone profile:
+    150 ms latency, 1.6 Mbps down, 4x slower CPU):
+    - The hints answers carry only what the panel shows (the best 12
+      candidates, the best 5 suggestions of each group, and how many there
+      are): an `en.txt` 6-letter opening went from 282 KB to 1.2 KB,
+      `wordle.txt`'s from 83 KB to 1.0 KB, and a guess's hints from up to
+      142 KB to about 1 KB. API: `guess_stats` gains `pool_size` and
+      `elimination_counts`; `pool_words` and `elimination_suggestions` are
+      cut to those lists.
+    - Starting an Assisted game shows its hints in 0.4 s instead of 1.0 s
+      (`wordle.txt`) and 2.0 s (`en.txt`, 6 letters), and the board in
+      0.2 s instead of 0.4 s: `/create_game_session` now answers the new
+      session's `session_stats`, so no second request is needed.
+    - After a guess in Assisted mode, the hints are asked for while the
+      tiles flip and appear as soon as they're done (1.6 s -> 1.3-1.4 s from
+      Enter to updated hints).
+    - The setup screen asks for the version, the game count and the
+      languages at once instead of one after the other.
+    - Stylesheets and modules are served under content-hashed URLs,
+      cached for a year, with every module preloaded in parallel: the first
+      visit is ready in 1.23 s instead of 1.49 s. The page itself is now
+      always revalidated, so a deploy is never hidden behind a stale cache;
+      that costs a returning visit one round trip (0.20 s -> 0.36 s, a
+      reload is unchanged at 0.36 s). API answers are never cached.
 - 0.3.1: Backend hardening and frontend polish.
   Every API route is now rate-limited per client IP (`DEFAULT_RATE_LIMIT_PER_MINUTE`,
   default 60/min), with a stricter dedicated limit on `POST /precompute`
