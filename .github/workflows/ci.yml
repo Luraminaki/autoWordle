@@ -69,14 +69,10 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      # tests/test_frontend_unit.py runs the Node unit tests too: give it the Node they need.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-
       - name: Install the project with its dev tools
         run: pip install ".[dev]"
 
+      # No Node here: tests/test_frontend_unit.py skips, the frontend job runs those tests.
       - name: pytest (everything but the end-to-end tests)
         run: pytest -m "not e2e"
 
@@ -134,5 +130,14 @@ jobs:
       - name: Install Chromium
         run: playwright install --with-deps chromium
 
+      # A failing test keeps its trace and screenshot in test-results/.
       - name: pytest (end-to-end tests)
-        run: pytest -m e2e
+        run: pytest -m e2e --tracing retain-on-failure --screenshot only-on-failure
+
+      - name: Upload the failures' traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: test-results/
+          if-no-files-found: ignore
