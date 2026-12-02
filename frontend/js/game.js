@@ -84,6 +84,8 @@ async function showEndBanner(g, won, lastWord) {
 function finish(g, won, lastWord) {
   g.finished = true;
   g.pendingEnter = false;
+  // Letters typed during the last flip went to the next row: nothing more to play.
+  g.board.clearTyped();
   if (won) g.board.popWinningRow();
   showEndBanner(g, won, lastWord);
 }

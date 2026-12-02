@@ -39,14 +39,17 @@ function statsAfter(word) {
  *
  * @param {import('node:test').TestContext} t The test, which restores `fetch` when it ends.
  * @param {number} failures Calls that fail before the answers come.
+ * @param {(word: string) => Promise<void>|void} [beforeAnswer] Runs as each call arrives,
+ *     before it's answered (to leave the game, or hold one answer back).
  * @returns {string[]} The guesses asked for, in order (a failed call included).
  */
-function serveStats(t, failures = 0) {
+function serveStats(t, failures = 0, beforeAnswer = () => {}) {
   const asked = [];
   let left = failures;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const { word } = JSON.parse(init.body);
     asked.push(word);
+    await beforeAnswer(word);
     if (left > 0) {
       left -= 1;
       throw new TypeError('Failed to fetch');
@@ -124,13 +127,39 @@ test('the panel says hints are coming while nothing is shown yet', async (t) => 
   await done;
 });
 
-test('a left game draws nothing more', async (t) => {
-  serveStats(t);
-  const sync = keeper(1);
-  const done = sync.sync(HISTORY);
-  current = false;
-  await done;
+test('a game left while its hints load draws nothing more', async (t) => {
+  const asked = serveStats(t, 0, () => {
+    current = false;
+  });
+  await keeper(1).sync(HISTORY);
+  assert.deepEqual(asked, ['slate']);
   assert.deepEqual(candidates(), []);
+});
+
+test("a slow guess's hints don't draw the next guess's hints before its flip is over", async (t) => {
+  let releaseFirst;
+  const firstHeld = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  serveStats(t, 0, (word) => (word === HISTORY.words[0] ? firstHeld : undefined));
+  let secondFlipOver;
+  const secondFlip = new Promise((resolve) => {
+    secondFlipOver = resolve;
+  });
+  const history = { words: HISTORY.words.slice(0, 1), patterns: HISTORY.patterns.slice(0, 1) };
+  const sync = keeper(0);
+  const first = sync.sync(history);
+  history.words.push(HISTORY.words[1]);
+  history.patterns.push(HISTORY.patterns[1]);
+  const second = sync.sync(history, secondFlip);
+
+  releaseFirst();
+  await first;
+  assert.deepEqual(candidates(), ['table', 'cable', 'fable']);
+
+  secondFlipOver();
+  await second;
+  assert.deepEqual(candidates(), ['table']);
 });
 
 test("a guess's hints are asked for during its flip, and shown only once it's over", async (t) => {

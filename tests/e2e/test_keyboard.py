@@ -12,6 +12,7 @@ from playwright.sync_api import expect
 
 from tests.api_support import RESET_URL
 from tests.e2e.game_page import (
+    BANNER,
     DEFAULT_MAX_TRIES,
     HELP_CLOSE,
     HELP_OVERLAY,
@@ -104,3 +105,15 @@ def test_a_guess_typed_right_after_another_is_sent(app_page: "Page", during_flip
     expect(app_page.locator(TRIES_BADGE)).to_have_text(f"2/{DEFAULT_MAX_TRIES}")
     settle(app_page)
     expect(row_tiles(app_page, 1)).to_have_text(list(second))
+
+
+def test_letters_typed_during_the_winning_flip_are_cleared(app_page: "Page") -> None:
+    """Typing ahead while the answer flips leaves no stray letters under the win banner."""
+    answer = answer_of(app_page, start_game(app_page))
+    type_word(app_page, answer)
+    expect(row_tiles(app_page, 0).first).to_have_class(REVEALING)
+    app_page.keyboard.type(answer[:2])
+
+    expect(app_page.locator(BANNER)).to_be_visible()
+    settle(app_page)
+    expect(row_tiles(app_page, 1)).to_have_text([""] * len(answer))

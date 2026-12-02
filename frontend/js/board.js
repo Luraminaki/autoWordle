@@ -146,6 +146,12 @@ class Board {
     this.renderCurrentRow();
   }
 
+  /** Clear the letters typed on the current row (the game ended under them). */
+  clearTyped() {
+    this.currentGuess = [];
+    this.renderCurrentRow();
+  }
+
   shakeCurrentRow() {
     if (!this.isFull()) restartShake(this.rows[this.currentRow].el);
   }

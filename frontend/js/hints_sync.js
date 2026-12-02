@@ -49,19 +49,23 @@ export function createHintsSync(container, sessionUuid, { hinted, isCurrent, onS
     else showHintsMessage(container, 'No solver hints for this position.');
   }
 
-  async function catchUp({ words, patterns }, shown) {
+  // Brings the server up to the first `target` guesses, drawing the last one's
+  // hints. `target` is fixed when sync() is called: the history grows while
+  // earlier requests wait, and a later guess's hints belong to its own sync
+  // call, drawn after its own flip.
+  async function catchUp({ words, patterns }, target, shown) {
     if (!isCurrent()) return;
-    if (words.length === 0) {
+    if (target === 0) {
       const response = await fetchHints(() => getInitialHints(sessionUuid), shown);
       if (response && isCurrent()) show(response.guess_stats);
       return;
     }
-    while (hintedCount < words.length) {
+    while (hintedCount < target) {
       const index = hintedCount;
       const response = await fetchHints(() => getGuessStats(sessionUuid, words[index], patterns[index]), shown);
       if (!response || !isCurrent()) return;
       hintedCount = index + 1;
-      if (hintedCount === words.length) show(response.guess_stats);
+      if (hintedCount === target) show(response.guess_stats);
     }
   }
 
@@ -69,7 +73,8 @@ export function createHintsSync(container, sessionUuid, { hinted, isCurrent, onS
     sync(history, shown = Promise.resolve()) {
       // Nothing shown yet (a new or resumed game): say hints are coming.
       if (container.hidden) showHintsMessage(container, 'Loading hints…');
-      queue = queue.then(() => catchUp(history, shown));
+      const target = history.words.length;
+      queue = queue.then(() => catchUp(history, target, shown));
       return queue;
     },
   };
