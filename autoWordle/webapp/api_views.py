@@ -3,11 +3,12 @@
 
 Routes are plain `def` functions, which FastAPI runs in its thread pool, so a
 slow solver call never blocks the event loop; everything they share (the
-`app_state.AppState` each one receives through `Depends`) is thread-safe. The
-precompute routes live in `precompute_views`, on top of this module's helpers.
-Expected failures come back as a 200 response
-with `status == ERROR` and a `statics.ErrorCode`; anything unexpected is
-left to the application's single top-level exception handler (see `main`).
+`app_state.AppState` each one receives through `Depends`) is safe to use from
+those threads (see `AppState`). The precompute routes live in
+`precompute_views`, on top of this module's helpers. Expected failures come
+back as a 200 response with `status == ERROR` and a `statics.ErrorCode`;
+anything unexpected is left to the application's single top-level exception
+handler (see `main`).
 
 @author: Luraminaki
 @rules: https://en.wikipedia.org/wiki/Wordle

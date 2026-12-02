@@ -4,11 +4,11 @@
 import { requestPrecompute, precomputeProgressUrl, errorMessage } from './api.js';
 import { PrecomputeStatus } from './statics.js';
 
-// Not PrecomputeStatus members on the Python side either (webapp/api_views.py's
-// `precompute_progress` SSE stream) - both mean the stream itself couldn't
-// report real job state, distinct from any actual job lifecycle state:
+// Not PrecomputeStatus members on the Python side either (the same-named
+// constants of webapp/precompute_views.py; a test keeps them equal) - both mean
+// the stream itself couldn't report real job state:
 // 'not_found' means no job record exists at all for this lang/word_length;
-// 'error' means the generator hit an unexpected server-side exception.
+// 'error' means the stream was refused or hit an unexpected server-side exception.
 const SSE_JOB_NOT_FOUND = 'not_found';
 const SSE_STREAM_ERROR = 'error';
 

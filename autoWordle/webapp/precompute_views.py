@@ -12,7 +12,7 @@ pool); the SSE stream is `async`.
 import asyncio
 import json
 import logging
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, NotRequired, TypedDict
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from fastapi.responses import StreamingResponse
@@ -30,6 +30,40 @@ logger = logging.getLogger(__name__)
 #: never polls (a single long-lived EventSource connection), this is only how
 #: often the generator re-reads the shared, multi-worker-safe job store.
 PROGRESS_POLL_INTERVAL_SECONDS = 1.0
+
+#: Stream `status` for a job never requested (not a `PrecomputeStatus`; `precompute.js` mirrors it).
+SSE_JOB_NOT_FOUND = "not_found"
+#: Stream `status` when the stream itself failed or was refused (`precompute.js` mirrors it).
+SSE_STREAM_ERROR = "error"
+
+
+class CurrentJobPayload(TypedDict):
+    """The running build, as a queued job's event shows it."""
+
+    lang: str
+    word_length: int
+    fraction_done: float
+    eta_seconds: float
+
+
+class ProgressPayload(TypedDict):
+    """One progress event of a job."""
+
+    status: str
+    fraction_done: float
+    eta_seconds: float
+    position: int | None
+    error: str
+    # Only for a queued job: the build it waits behind, if one runs.
+    current_job: NotRequired[CurrentJobPayload | None]
+
+
+class StreamEndPayload(TypedDict):
+    """The last event of a stream that can't report a job (see the `SSE_*` statuses)."""
+
+    status: str
+    error: NotRequired[str]
+
 
 route = APIRouter(
     prefix="/api/app", tags=["Precompute"], dependencies=[Depends(api_views.rate_limit_default)]
@@ -96,7 +130,7 @@ def precompute(
 
 def progress_payload(
     job: precompute_records.PrecomputeJobStatus, jobs: precompute_store.PrecomputeJobStore
-) -> dict:
+) -> ProgressPayload:
     """Build one SSE payload for a job's current status.
 
     Split out from the generator below so it's a plain function a test can
@@ -109,9 +143,9 @@ def progress_payload(
         jobs (precompute_store.PrecomputeJobStore): The job store, for the running job.
 
     Returns:
-        dict: JSON-serializable payload for this job's SSE event.
+        ProgressPayload: JSON-serializable payload for this job's SSE event.
     """
-    payload: dict[str, object] = {
+    payload: ProgressPayload = {
         "status": job.status.value,
         "fraction_done": job.fraction_done,
         "eta_seconds": job.eta_seconds,
@@ -140,11 +174,11 @@ def progress_payload(
     return payload
 
 
-def _sse_event(payload: dict) -> str:
+def _sse_event(payload: ProgressPayload | StreamEndPayload) -> str:
     """Format one Server-Sent Events message.
 
     Args:
-        payload (dict): JSON-serializable event data.
+        payload (ProgressPayload | StreamEndPayload): JSON-serializable event data.
 
     Returns:
         str: The `data:` line and its blank-line terminator.
@@ -177,7 +211,7 @@ async def _progress_events(
 
         job = await asyncio.to_thread(state.jobs.get_status, lang, word_length)
         if job is None:
-            yield _sse_event({"status": "not_found"})
+            yield _sse_event({"status": SSE_JOB_NOT_FOUND})
             return
 
         yield _sse_event(await asyncio.to_thread(progress_payload, job, state.jobs))
@@ -203,14 +237,14 @@ async def _guarded_events(events: "AsyncIterator[str]") -> "AsyncIterator[str]":
     # handler can no longer answer: the stream itself must tell the client.
     except Exception:  # pylint: disable=broad-exception-caught  # see the comment above
         logger.exception("Precompute progress stream failed")
-        yield _sse_event({"status": "error", "error": statics.ErrorCode.INTERNAL_ERROR})
+        yield _sse_event({"status": SSE_STREAM_ERROR, "error": statics.ErrorCode.INTERNAL_ERROR})
 
 
-async def _single_event(payload: dict) -> "AsyncIterator[str]":
+async def _single_event(payload: StreamEndPayload) -> "AsyncIterator[str]":
     """Yield one SSE message, for a stream refused up front.
 
     Args:
-        payload (dict): JSON-serializable event data.
+        payload (StreamEndPayload): JSON-serializable event data.
 
     Yields:
         str: The message.
@@ -239,7 +273,10 @@ async def precompute_progress(
         StreamingResponse: The `text/event-stream` of progress events.
     """
     if not api_views.word_length_allowed(state.app_sources.config, word_length):
-        refused = {"status": "error", "error": statics.ErrorCode.WORD_LENGTH_OUT_OF_RANGE}
+        refused: StreamEndPayload = {
+            "status": SSE_STREAM_ERROR,
+            "error": statics.ErrorCode.WORD_LENGTH_OUT_OF_RANGE,
+        }
         return StreamingResponse(_single_event(refused), media_type="text/event-stream")
 
     events = _guarded_events(_progress_events(state, lang.lower(), word_length))

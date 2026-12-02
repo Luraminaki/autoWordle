@@ -26,10 +26,10 @@ import json
 import logging
 import time
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 from autoWordle.app import models, schemas, sources
-from autoWordle.modules import computing, sqlite_utils, word_codec, wordle
+from autoWordle.modules import computing, sqlite_utils, statics, word_codec, wordle
 
 if TYPE_CHECKING:
     import _thread
@@ -87,6 +87,30 @@ _DELETE_LEAST_ACTIVE = """
 """
 
 
+class SessionRow(TypedDict):
+    """One `sessions` row, by column name: what `_build_row` writes and `load` reads."""
+
+    session_uuid: str
+    lang: str
+    word_length: int
+    game_mode: str
+    max_tries: int
+    current_tries: int
+    guesses: str  # JSON list of words
+    patterns: str  # JSON list of emoji patterns
+    created_timestamp: int
+    last_active_timestamp: int
+    word: int  # packed target word (`word_codec.tord_to_int`)
+    pool_words: str  # JSON list of packed candidates
+    information: float
+    letter_extractor: str  # JSON of `computing.LetterExtractor`
+    version: int
+
+
+#: Every column, in `SessionRow`'s order: `load` selects them by name, not with `*`.
+_COLUMNS = tuple(SessionRow.__annotations__)
+
+
 class SessionStore:
     """A SQLite-backed store of `models.GameSession` objects, keyed by `session_uuid`."""
 
@@ -111,14 +135,14 @@ class SessionStore:
             )
 
     @staticmethod
-    def _build_row(session: models.GameSession) -> dict[str, Any]:
+    def _build_row(session: models.GameSession) -> SessionRow:
         """Build the named SQL parameters for `session` - shared by `insert`/`save`.
 
         Args:
             session (models.GameSession): Session to serialize.
 
         Returns:
-            dict[str, Any]: One entry per `sessions` column.
+            SessionRow: One entry per `sessions` column.
         """
         game = session.game
         meta = session.meta
@@ -209,17 +233,16 @@ class SessionStore:
             exist, has expired, or its language/word length is no longer available.
         """
         with self.lock:
-            cursor = self.db.execute(
-                "SELECT * FROM sessions WHERE session_uuid = ? AND (? - last_active_timestamp) < ?",
+            row = self.db.execute(
+                f"SELECT {', '.join(_COLUMNS)} FROM sessions "
+                + "WHERE session_uuid = ? AND (? - last_active_timestamp) < ?",
                 (session_uuid, time.time(), self.app_sources.config.session_ttl_seconds),
-            )
-            columns = [description[0] for description in cursor.description]
-            row = cursor.fetchone()
+            ).fetchone()
 
         if row is None:
             return None
 
-        record = dict(zip(columns, row, strict=True))
+        record = SessionRow(**dict(zip(_COLUMNS, row, strict=True)))
         lang_launcher = sources.refresh_lang_launcher_if_stale(
             self.app_sources, record["lang"], record["word_length"]
         )
@@ -236,7 +259,7 @@ class SessionStore:
             session_uuid=record["session_uuid"],
             lang=record["lang"],
             word_length=record["word_length"],
-            game_mode=record["game_mode"],
+            game_mode=statics.GameMode(record["game_mode"]),
             max_tries=record["max_tries"],
             current_tries=record["current_tries"],
             guesses=json.loads(record["guesses"]),
@@ -248,11 +271,11 @@ class SessionStore:
         return models.GameSession(meta=meta, game=game, version=record["version"])
 
     @staticmethod
-    def _game_state(record: dict[str, Any]) -> wordle.GameState:
+    def _game_state(record: SessionRow) -> wordle.GameState:
         """Decode the stored solver state of a session row.
 
         Args:
-            record (dict[str, Any]): One `sessions` row, by column name.
+            record (SessionRow): One `sessions` row, by column name.
 
         Returns:
             wordle.GameState: The game's target word, candidate pool, remaining

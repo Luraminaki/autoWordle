@@ -45,7 +45,17 @@ RATE_LIMIT_WINDOW_SECONDS = 60.0
 
 @dataclasses.dataclass
 class AppState:
-    """Everything the routes share, all of it thread-safe (routes run in a thread pool)."""
+    """Everything the routes share; routes run in a thread pool, so who guards what matters.
+
+    - `sessions`, `jobs` and both rate limiters guard their own state with a
+      lock each, and are safe to call from any thread.
+    - `app_sources` has no lock of its own: it is read freely, and only ever
+      changed by replacing one `pre_computed` entry at a time
+      (`sources.install_ranked_launcher`, under `sources._REFRESH_LOCK`),
+      which readers iterating it see through a `list()` snapshot.
+    - `builds` is only touched from the event loop's thread (`start_build`,
+      its done-callback, `wait_for_builds`).
+    """
 
     app_sources: "schemas.AppSources"
     sessions: session_store.SessionStore

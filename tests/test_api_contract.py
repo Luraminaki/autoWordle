@@ -33,6 +33,8 @@ from tests.api_support import (
 from tests.support import GUESS, GUESS_VS_TABLE, LANG, OTHER_WORD_LENGTH, WORD_LENGTH
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from fastapi.testclient import TestClient
 
     from autoWordle.webapp import app_state
@@ -73,12 +75,12 @@ SSE_EVENT_FIELDS = {"status", "error", "position", "fraction_done", "eta_seconds
 SSE_CURRENT_JOB_FIELDS = {"lang", "word_length", "fraction_done", "eta_seconds"}
 
 
-def _missing(expected: set[str], body: dict) -> set[str]:
+def _missing(expected: set[str], body: "Mapping[str, object]") -> set[str]:
     """List the fields the frontend reads that a response lacks.
 
     Args:
         expected (set[str]): Fields the frontend reads.
-        body (dict): The response (or a nested object of it).
+        body (Mapping[str, object]): The response (or a nested object of it).
 
     Returns:
         set[str]: The missing ones (empty when the contract holds).
@@ -162,8 +164,11 @@ def test_queued_event_carries_the_running_job_fields(state: "app_state.AppState"
 
     payload = precompute_views.progress_payload(queued, state.jobs)
 
-    assert _missing(SSE_EVENT_FIELDS | {"current_job"}, payload) == set()
-    assert _missing(SSE_CURRENT_JOB_FIELDS, payload["current_job"]) == set()
+    current_job = payload.get("current_job")
+
+    assert _missing(SSE_EVENT_FIELDS, payload) == set()
+    assert current_job is not None
+    assert _missing(SSE_CURRENT_JOB_FIELDS, current_job) == set()
 
 
 #: The frontend module that turns error codes into sentences.
@@ -174,3 +179,15 @@ API_JS = pathlib.Path(__file__).parents[1] / main.FRONTEND_DIR / "js" / "api.js"
 def test_every_error_code_has_a_frontend_message(code: statics.ErrorCode) -> None:
     """`api.js` has a sentence for every code, or the player would see the raw code."""
     assert f"\n  {code.value}: " in API_JS.read_text(encoding="utf-8")
+
+
+#: The frontend module that reads the progress stream.
+PRECOMPUTE_JS = API_JS.with_name("precompute.js")
+
+
+@pytest.mark.parametrize("name", ["SSE_JOB_NOT_FOUND", "SSE_STREAM_ERROR"])
+def test_stream_statuses_match_the_frontend(name: str) -> None:
+    """`precompute.js` compares the stream's non-job statuses to the same strings."""
+    value = getattr(precompute_views, name)
+
+    assert f"const {name} = '{value}';" in PRECOMPUTE_JS.read_text(encoding="utf-8")
