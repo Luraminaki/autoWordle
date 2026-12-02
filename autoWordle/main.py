@@ -46,7 +46,7 @@ async def _internal_error(request: "Request", exc: Exception) -> JSONResponse:
     """Answer any exception a route didn't handle: the app's single top-level crash handler.
 
     The client gets the generic `INTERNAL_ERROR` envelope; the exception
-    itself (which can hold internal paths or data) only goes to the log.
+    itself (which can hold internal paths or data) only goes to the server log.
 
     Args:
         request (Request): The request that failed.
@@ -55,7 +55,9 @@ async def _internal_error(request: "Request", exc: Exception) -> JSONResponse:
     Returns:
         JSONResponse: A 500 with the usual `{status, error}` body.
     """
-    logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    # No traceback here: Starlette re-raises the exception once this handler answered,
+    # and the server (uvicorn) logs it with its traceback - logging it too doubled it.
+    logger.error("Unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path)
     body = api_schemas.StatusResponse(
         status=statics.StatusFunction.ERROR, error=statics.ErrorCode.INTERNAL_ERROR
     )

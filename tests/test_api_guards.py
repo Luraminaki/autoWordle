@@ -7,6 +7,7 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+from autoWordle import main
 from autoWordle.app import models, rate_limiter
 from autoWordle.modules import statics
 from autoWordle.webapp import api_schemas, app_state
@@ -219,9 +220,15 @@ def test_create_bounds_its_inputs(client: TestClient, overrides: dict) -> None:
 
 
 def test_unexpected_error_gets_the_generic_envelope(
-    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    state: app_state.AppState,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A route's unhandled exception reaches the app handler: 500, INTERNAL_ERROR, no detail."""
+    """A route's unhandled exception reaches the app handler: 500, INTERNAL_ERROR, no detail.
+
+    The handler logs one line without the traceback: the server logs that one itself.
+    """
 
     def fail() -> int:
         """Stand in for the session count, crashing.
@@ -234,10 +241,15 @@ def test_unexpected_error_gets_the_generic_envelope(
     monkeypatch.setattr(state.sessions, "count", fail)
     raw_client = TestClient(client.app, raise_server_exceptions=False)
 
-    response = raw_client.get(ACTIVE_GAMES_URL)
+    with caplog.at_level(logging.ERROR, logger=main.logger.name):
+        response = raw_client.get(ACTIVE_GAMES_URL)
 
     assert response.status_code == 500
     assert response.json() == {"status": "ERROR", "error": "INTERNAL_ERROR"}
+    handler_records = [record for record in caplog.records if record.name == main.logger.name]
+    assert [(record.getMessage(), record.exc_info) for record in handler_records] == [
+        (f"Unhandled RuntimeError on GET {ACTIVE_GAMES_URL}", None)
+    ]
 
 
 def test_no_cors_headers_are_sent(client: TestClient) -> None:

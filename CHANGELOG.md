@@ -55,7 +55,8 @@
       solver data built by another worker is seen without a restart, and
       a failed build no longer sends internal error details to the browser.
     - Log files: each process writes its own `autoWordle.<pid>.log` (workers
-      used to race on one file's rotation).
+      used to race on one file's rotation). An unexpected error's traceback
+      is logged once (by the server), not twice.
     - A `max_tries` over 50 showed "[object Object]" instead of the
       validation message.
     - The self-play script's median and failure counts were wrong.
