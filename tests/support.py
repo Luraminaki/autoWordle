@@ -1,5 +1,6 @@
 """Shared test helpers: the mini word list, a throwaway app root, word encoding, a fake clock."""
 
+import collections.abc
 import json
 import pathlib
 import shutil
@@ -8,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from autoWordle.app import paths, precompute_jobs, precompute_store
 from autoWordle.modules import helpers, statics, word_codec
-from autoWordle.webapp import app_state
+from autoWordle.webapp import app_state, precompute_views
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -236,3 +237,21 @@ def claim_job(
     job = jobs.request(lang, word_length).job
     assert job is not None
     return job
+
+
+async def first_progress_event(state: app_state.AppState) -> str:
+    """Open the mini list's `/precompute_progress` stream, read its first event, close it.
+
+    Args:
+        state (app_state.AppState): A started app's state.
+
+    Returns:
+        str: The first SSE message.
+    """
+    response = await precompute_views.precompute_progress(LANG, WORD_LENGTH, state)
+    events = aiter(response.body_iterator)
+    first = await anext(events)
+    assert isinstance(events, collections.abc.AsyncGenerator)
+    await events.aclose()
+    assert isinstance(first, str)
+    return first

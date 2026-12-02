@@ -2,7 +2,6 @@
 """Tests for `autoWordle.main.create_app`: startup, logging, the frontend mount, shutdown."""
 
 import asyncio
-import collections.abc
 import contextlib
 import logging
 import sqlite3
@@ -15,7 +14,7 @@ from fastapi.testclient import TestClient
 from autoWordle import main
 from autoWordle.app import paths, precompute_jobs
 from autoWordle.modules import helpers
-from autoWordle.webapp import app_state, precompute_views
+from autoWordle.webapp import app_state
 from tests.api_support import APP_SOURCES_URL, VERSION_URL
 from tests.support import (
     DATA_FOLDER,
@@ -23,6 +22,7 @@ from tests.support import (
     MINI_WORDS_FILE,
     OTHER_WORD_LENGTH,
     WORD_LENGTH,
+    first_progress_event,
     mini_launcher,
     stall_behind_a_dead_worker,
     write_app_root,
@@ -145,11 +145,7 @@ async def _stop_mid_build(app: "FastAPI", clock: "FakeClock", release: threading
     state = app_state.state_of(app)
     # The stream's first poll fails the stale job and starts the one queued behind it.
     stall_behind_a_dead_worker(state, clock, running=OTHER_WORD_LENGTH, queued=WORD_LENGTH)
-    response = await precompute_views.precompute_progress(LANG, WORD_LENGTH, state)
-    events = aiter(response.body_iterator)
-    _ = await anext(events)
-    assert isinstance(events, collections.abc.AsyncGenerator)
-    await events.aclose()
+    _ = await first_progress_event(state)
 
     stopping = asyncio.create_task(lifespan.aclose())
     # One scheduler step, not a delay: the shutdown runs until it has to wait for something.

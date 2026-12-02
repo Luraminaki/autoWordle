@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """End-to-end tests of the solver-data build routes: `/precompute` and its SSE progress stream."""
 
+import asyncio
+import logging
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
 
 from autoWordle.app import precompute_jobs, precompute_store
 from autoWordle.modules import helpers, statics
-from autoWordle.webapp import precompute_views
+from autoWordle.webapp import app_state, precompute_views
 from tests.api_support import new_session, progress_events, request_precompute
 from tests.support import (
     LANG,
@@ -15,6 +18,7 @@ from tests.support import (
     UNKNOWN_LANG,
     WORD_LENGTH,
     claim_job,
+    first_progress_event,
     stall_behind_a_dead_worker,
 )
 
@@ -22,7 +26,6 @@ if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
     from autoWordle.app import precompute_records, schemas
-    from autoWordle.webapp import app_state
     from tests.support import FakeClock
 
 #: Raised by the failing build: an internal path the client must never see.
@@ -338,3 +341,69 @@ def test_progress_stream_reports_an_unexpected_failure_as_its_last_event(
 def test_progress_stream_reports_a_job_never_requested(client: "TestClient") -> None:
     """Asking for a job nobody requested ends the stream at once with `not_found`."""
     assert progress_events(client) == [{"status": "not_found"}]
+
+
+def test_progress_stream_reads_the_store_off_the_event_loop(
+    state: "app_state.AppState", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream's blocking store reads run in a worker thread, not on the event loop."""
+    _ = state.jobs.request(LANG, WORD_LENGTH)
+    real_get_status = state.jobs.get_status
+    on_the_loop: list[bool] = []
+
+    def recording_get_status(
+        lang: str, word_length: int
+    ) -> "precompute_records.PrecomputeJobStatus | None":
+        """Record whether this runs on the loop's thread, then read the job.
+
+        Args:
+            lang (str): The job's language.
+            word_length (int): The job's word length.
+
+        Returns:
+            precompute_records.PrecomputeJobStatus | None: The job.
+        """
+        on_the_loop.append(threading.current_thread() is threading.main_thread())
+        return real_get_status(lang, word_length)
+
+    monkeypatch.setattr(state.jobs, "get_status", recording_get_status)
+
+    # The loop runs in this (main) thread, unlike the test client's.
+    _ = asyncio.run(first_progress_event(state))
+
+    assert on_the_loop == [False]
+
+
+def test_a_crashing_build_started_by_the_stream_is_logged(
+    state: "app_state.AppState",
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stream-started build that crashes outside its own job handling is logged."""
+
+    def crashing_build(*_args: object) -> None:
+        """Stand in for the build, crashing past its own error handling.
+
+        Args:
+            *_args (object): Ignored.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError(SECRET_PATH_ERROR)
+
+    monkeypatch.setattr(precompute_jobs, "run_precompute_job", crashing_build)
+
+    async def start_and_wait() -> None:
+        """Start the build on this loop and wait for it to end."""
+        state.start_build(claim_job(state.jobs, LANG, WORD_LENGTH))
+        await state.wait_for_builds()
+
+    with caplog.at_level(logging.ERROR, logger=app_state.logger.name):
+        asyncio.run(start_and_wait())
+
+    assert [
+        record.exc_info is not None
+        for record in caplog.records
+        if record.name == app_state.logger.name
+    ] == [True]

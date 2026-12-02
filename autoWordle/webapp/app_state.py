@@ -70,7 +70,23 @@ class AppState:
             None, precompute_jobs.run_precompute_job, self.app_sources, self.jobs, job
         )
         self.builds.add(build)
-        build.add_done_callback(self.builds.discard)
+        build.add_done_callback(self._build_ended)
+
+    def _build_ended(self, build: "asyncio.Future[None]") -> None:
+        """Forget an ended build, logging it if it crashed.
+
+        `run_precompute_job` handles a failing build itself; what reaches here
+        (the job store failing) would otherwise only surface as asyncio's
+        "exception was never retrieved", if ever.
+
+        Args:
+            build (asyncio.Future[None]): The build that ended.
+        """
+        self.builds.discard(build)
+        if build.cancelled():
+            return
+        if (error := build.exception()) is not None:
+            logger.error("Solver data build crashed", exc_info=error)
 
     async def wait_for_builds(self) -> None:
         """Wait until every build `start_build` started has ended.

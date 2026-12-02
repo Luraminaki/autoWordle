@@ -165,20 +165,22 @@ async def _progress_events(
     Yields:
         str: One SSE message per poll.
     """
+    # The store's calls block (SQLite, its lock): they run in a worker thread, so
+    # a slow disk never stalls the event loop serving every other request.
     while True:
         # See PrecomputeJobStore.reclaim_stale_running's docstring - this store
         # can detect a crashed worker's abandoned job but can't run anything
         # itself, so any open SSE connection is what restarts a stuck queue.
-        promoted = state.jobs.reclaim_stale_running()
+        promoted = await asyncio.to_thread(state.jobs.reclaim_stale_running)
         if promoted is not None:
             state.start_build(promoted)
 
-        job = state.jobs.get_status(lang, word_length)
+        job = await asyncio.to_thread(state.jobs.get_status, lang, word_length)
         if job is None:
             yield _sse_event({"status": "not_found"})
             return
 
-        yield _sse_event(progress_payload(job, state.jobs))
+        yield _sse_event(await asyncio.to_thread(progress_payload, job, state.jobs))
         if job.status in (statics.PrecomputeStatus.DONE, statics.PrecomputeStatus.FAILED):
             return
 
