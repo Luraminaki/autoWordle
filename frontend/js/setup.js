@@ -31,11 +31,12 @@ const el = {
 let appSources = null;
 let onSessionCreated = null;
 
+// `pre_computed` already holds every default length the language's word list
+// has words of (the server skips the others), plus its built lengths.
 function availableLengths(lang) {
-  const source = appSources.langs[lang];
-  const lengths = new Set(appSources.config.default_word_lengths);
-  for (const key of Object.keys(source.pre_computed)) lengths.add(Number(key));
-  return [...lengths].sort((a, b) => a - b);
+  return Object.keys(appSources.langs[lang].pre_computed)
+    .map(Number)
+    .sort((a, b) => a - b);
 }
 
 function isExhaustiveDataAvailable(lang, length) {

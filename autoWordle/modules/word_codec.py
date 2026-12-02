@@ -17,6 +17,7 @@ import unidecode
 
 if TYPE_CHECKING:
     import pathlib
+    from collections.abc import Iterator
 
     from autoWordle.modules.computing import Tord, WordsInformation
 
@@ -65,6 +66,29 @@ def tord_to_int(tord: "Tord", units: int = 100) -> int:
     return acc
 
 
+def _normalized_words(path: "pathlib.Path") -> "Iterator[str]":
+    """Yield every entry of a word list file, normalized, that is made of letters only.
+
+    Accents are stripped and case folded, so `get_words_list` and
+    `get_word_lengths` agree on what counts as a word.
+
+    Args:
+        path (pathlib.Path): Newline-delimited word list file.
+
+    Yields:
+        str: Each lowercase, ASCII-only, letters-only entry, in file order.
+    """
+    if not path.is_file():
+        logger.warning("Invalid path for file %s", path)
+        return
+
+    with path.open("r", encoding="utf-8") as fp:
+        for line in fp:
+            word = unidecode.unidecode(line.strip()).lower()
+            if word.isalpha():
+                yield word
+
+
 def get_words_list(path: "pathlib.Path", word_length: int, shift: int) -> set["Tord"]:
     """Load every `word_length`-letter word from a word list file.
 
@@ -74,21 +98,26 @@ def get_words_list(path: "pathlib.Path", word_length: int, shift: int) -> set["T
         shift (int): Ordinal shift applied when encoding letters.
 
     Returns:
-        set[Tord]: Distinct matching words, as shifted-ordinal tuples.
+        set[Tord]: Distinct matching words, as shifted-ordinal tuples (empty if the
+        file is missing).
     """
-    words: set[Tord] = set()
+    return {
+        tuple(ord(letter) - shift for letter in word)
+        for word in _normalized_words(path)
+        if len(word) == word_length
+    }
 
-    if not path.is_file():
-        logger.warning("Invalid path for file %s", path)
-        return words
 
-    with path.open("r", encoding="utf-8") as fp:
-        for line in fp:
-            word = unidecode.unidecode(line.strip()).lower()
-            if len(word) == word_length and word.isalpha():
-                words.add(tuple(ord(letter) - shift for letter in word))
+def get_word_lengths(path: "pathlib.Path") -> set[int]:
+    """List the word lengths a word list file has at least one word of.
 
-    return words
+    Args:
+        path (pathlib.Path): Newline-delimited word list file.
+
+    Returns:
+        set[int]: The lengths found (empty if the file is missing).
+    """
+    return {len(word) for word in _normalized_words(path)}
 
 
 def get_data_paths(

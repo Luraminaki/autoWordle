@@ -12,7 +12,7 @@ from autoWordle import main
 from autoWordle.app import paths
 from autoWordle.webapp import app_state
 from tests.api_support import APP_SOURCES_URL, VERSION_URL
-from tests.support import DATA_FOLDER, LANG, write_app_root
+from tests.support import DATA_FOLDER, LANG, OTHER_WORD_LENGTH, WORD_LENGTH, write_app_root
 
 if TYPE_CHECKING:
     import pathlib
@@ -81,3 +81,15 @@ def test_the_frontend_is_served_at_the_root(test_app_root: "pathlib.Path") -> No
 
     assert page.text == INDEX_HTML
     assert LANG in sources["app_sources"]["langs"]
+
+
+def test_startup_skips_a_default_length_the_word_list_has_no_word_of(
+    tmp_path: "pathlib.Path",
+) -> None:
+    """A default length missing from a word list starts the app, without offering that length."""
+    root = write_app_root(tmp_path, default_word_lengths=[WORD_LENGTH, OTHER_WORD_LENGTH])
+
+    with TestClient(main.create_app(root, setup_logging=False)) as client:
+        langs = client.get(APP_SOURCES_URL).json()["app_sources"]["langs"]
+
+    assert list(langs[LANG]["pre_computed"]) == ["5"]

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.modules.helpers`."""
 
+import logging
 from typing import TYPE_CHECKING
 
 import pytest
@@ -8,6 +9,9 @@ import pytest
 from autoWordle.modules import computing, helpers, solver, word_codec
 from tests.support import (
     ENTROPY_TOLERANCE,
+    LANG,
+    MINI_WORDS_FILE,
+    OTHER_WORD_LENGTH,
     WORD_LENGTH,
     build_mini_launcher,
     copy_mini_list,
@@ -51,6 +55,43 @@ def test_init_lang_app_data_client_view_has_no_live_objects(tmp_path: "pathlib.P
     pre_computed = app_sources["mini"]["pre_computed"]["5"]
     assert pre_computed["lang_launcher"] == "LangLauncher"
     assert isinstance(pre_computed["path"], str)
+
+
+@pytest.mark.parametrize("client", [False, True])
+def test_init_lang_app_data_skips_a_default_length_the_list_has_no_word_of(
+    client: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A default length missing from a word list is skipped (and logged), not a startup crash."""
+    with caplog.at_level(logging.INFO, logger=helpers.logger.name):
+        app_sources = helpers.init_lang_app_data(
+            [MINI_WORDS_FILE],
+            [],
+            default_word_lengths=[WORD_LENGTH, OTHER_WORD_LENGTH],
+            client=client,
+        )
+
+    assert list(app_sources[LANG]["pre_computed"]) == ["5"]
+    assert any(
+        record.levelno == logging.INFO and "No word of length [6]" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_init_lang_app_data_keeps_a_discovered_length_without_scanning(
+    tmp_path: "pathlib.Path", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A default length that already has a ranking on disk needs no scan of the word list."""
+    lang_launcher = build_mini_launcher(tmp_path)
+    _, marker = word_codec.get_data_paths(lang_launcher.words_file, WORD_LENGTH)
+    scanned: list[pathlib.Path] = []
+    monkeypatch.setattr(word_codec, "get_word_lengths", scanned.append)
+
+    app_sources = helpers.init_lang_app_data(
+        [lang_launcher.words_file], [marker], default_word_lengths=[WORD_LENGTH], client=True
+    )
+
+    assert app_sources[LANG]["pre_computed"]["5"]["has_exhaustive_data"] is True
+    assert scanned == []
 
 
 #: The mini list's exhaustive ranking as the compendium pipeline wrote it before the on-the-fly

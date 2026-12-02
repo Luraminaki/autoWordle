@@ -242,12 +242,12 @@ Once the app is running (see [INSTALL.md](INSTALL.md#running-the-app)), open
 the backend serves the frontend directly, nothing else to start or build.
 
 **Setup screen**: pick a language, word length, game mode, and max tries
-(1 to 50), then Start. The word lengths offered are `default_word_lengths`
-from `config.json` plus, per language, any length whose solver data was
-found at startup: to offer 6-letter English games, build `en`/6 with the CLI
-in [INSTALL.md](INSTALL.md#building-solver-data) and restart. (Adding `6` to
-`default_word_lengths` instead applies to every word list, and `wordle.txt`
-only has 5-letter words: the app then refuses to start.)
+(1 to 50), then Start. The word lengths offered, per language, are those of
+`default_word_lengths` from `config.json` its word list has words of, plus
+any length whose solver data was found at startup: to offer 6-letter English
+games, add `6` to `default_word_lengths` (`wordle.txt`, which only has
+5-letter words, simply won't offer it), or build `en`/6 with the CLI in
+[INSTALL.md](INSTALL.md#building-solver-data) and restart.
 
 ![Setup screen](screenshots/setup.png)
 

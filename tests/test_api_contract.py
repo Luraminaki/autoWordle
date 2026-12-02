@@ -96,11 +96,10 @@ def test_get_routes_answer_the_fields_the_setup_screen_reads(
 
 
 def test_app_sources_answer_the_fields_the_setup_screen_reads(client: "TestClient") -> None:
-    """Languages, their word lengths and the default lengths are where `setup.js` looks."""
+    """Languages and their word lengths are where `setup.js` looks."""
     sources = client.get(APP_SOURCES_URL).json()["app_sources"]
 
     assert _missing(APP_SOURCES_FIELDS, sources) == set()
-    assert "default_word_lengths" in sources["config"]
     assert _missing(LANG_FIELDS, sources["langs"][LANG]) == set()
     assert _missing(PRE_COMPUTED_FIELDS, sources["langs"][LANG]["pre_computed"]["5"]) == set()
 

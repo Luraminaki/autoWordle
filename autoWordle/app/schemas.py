@@ -49,8 +49,9 @@ class AppConfig(BaseModel):
     precompute_rate_limit_per_minute: int = Field(
         alias="PRECOMPUTE_RATE_LIMIT_PER_MINUTE", gt=0, default=5
     )
-    # Word lengths a `LangLauncher` is always built for, on top of any
-    # already precomputed (`*_info.csv`-marked) lengths discovered on disk.
+    # Word lengths a `LangLauncher` is always built for (in each language whose
+    # word list has words of that length), on top of any already precomputed
+    # (`*_info.csv`-marked) lengths discovered on disk.
     # Without this, a fresh install with no precomputed sidecars yet would
     # never build a `LangLauncher` for any language at all - not even for
     # GAME_MODE_PLAY, which needs nothing but the plain word list.

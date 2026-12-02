@@ -18,7 +18,7 @@ from autoWordle.legacy import compendium
 from autoWordle.modules import solver, word_codec
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from autoWordle.legacy import compendium_cache
     from autoWordle.modules import computing
@@ -216,6 +216,41 @@ def _discovered_lengths(lang: str, exhaustive_files: list[pathlib.Path]) -> set[
     return lengths
 
 
+def _lengths_to_load(
+    lang_file: pathlib.Path, discovered_lengths: set[int], default_word_lengths: "Iterable[int]"
+) -> set[int]:
+    """Word lengths to load for a language: its discovered ones, plus the defaults it has words of.
+
+    `default_word_lengths` applies to every word list, but lists differ
+    (`wordle.txt` only has 5-letter words): a default length the list has no
+    word of is skipped for that language instead of stopping startup. Logged
+    at INFO, not WARNING: with lists of different lengths it is the expected
+    outcome on every boot, not something to fix. The list is only scanned
+    when some default length has no ranking on disk (the usual fresh install).
+
+    Args:
+        lang_file (pathlib.Path): The language's word list.
+        discovered_lengths (set[int]): Lengths with a ranking on disk (see `_discovered_lengths`).
+        default_word_lengths (Iterable[int]): Lengths every language should be loaded for.
+
+    Returns:
+        set[int]: The lengths to build a `LangLauncher` for.
+    """
+    missing = set(default_word_lengths) - discovered_lengths
+    if not missing:
+        return discovered_lengths
+
+    absent = missing - word_codec.get_word_lengths(lang_file)
+    if absent:
+        logger.info(
+            "No word of length %s in %s: not offered for <%s>",
+            sorted(absent),
+            lang_file.name,
+            lang_file.stem,
+        )
+    return discovered_lengths | (missing - absent)
+
+
 def init_lang_app_data(
     lang_files: list[pathlib.Path],
     exhaustive_files: list[pathlib.Path],
@@ -225,8 +260,9 @@ def init_lang_app_data(
 ) -> dict[str, dict]:
     """Build the raw (pre-Pydantic) app source mapping for every language found.
 
-    Every language always gets a `LangLauncher` for `default_word_lengths`, in
-    addition to any length discovered via an existing `*_info.csv` marker.
+    Every language gets a `LangLauncher` for each of `default_word_lengths`
+    its word list has words of (see `_lengths_to_load`), in addition to any
+    length discovered via an existing `*_info.csv` marker.
     Without this, a fresh install with no precomputed sidecars yet would never
     build a `LangLauncher` for any language/length at all - not even for
     `GAME_MODE_PLAY`, which needs nothing but the plain word list - since the
@@ -248,8 +284,8 @@ def init_lang_app_data(
         lang_files (list[pathlib.Path]): Plain word list files (one language each).
         exhaustive_files (list[pathlib.Path]): `*_info.csv` markers of completed
             exhaustive precomputation.
-        default_word_lengths (list[int] | tuple[int, ...]): Word lengths to always
-            build a `LangLauncher` for.
+        default_word_lengths (list[int] | tuple[int, ...]): Word lengths to build a
+            `LangLauncher` for, in every language that has words of that length.
         client (bool): When `True`, produce a JSON-serializable view (no live
             `LangLauncher` instances) suitable for `schemas.LangSource.model_validate`.
         use_compendium (bool): Forwarded to every `LangLauncher` built.
@@ -261,14 +297,14 @@ def init_lang_app_data(
 
     for lang_file in lang_files:
         logger.info("Found language <%s>...", lang_file.stem)
+        discovered_lengths = _discovered_lengths(lang_file.stem, exhaustive_files)
+        lengths = _lengths_to_load(lang_file, discovered_lengths, default_word_lengths)
         app_sources[lang_file.stem] = {
             "path": lang_file if not client else lang_file.name,
             "pre_computed": {},
         }
 
-        discovered_lengths = _discovered_lengths(lang_file.stem, exhaustive_files)
-
-        for word_length in discovered_lengths | set(default_word_lengths):
+        for word_length in lengths:
             pre_computed = {
                 "path": lang_file if not client else lang_file.name,
                 "length": word_length,

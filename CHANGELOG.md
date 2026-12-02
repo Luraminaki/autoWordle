@@ -57,6 +57,9 @@
     - A `max_tries` over 50 showed "[object Object]" instead of the
       validation message.
     - The self-play script's median and failure counts were wrong.
+    - A `default_word_lengths` length a word list has no word of (`6` with
+      `wordle.txt`) stopped startup: that list now just doesn't offer it
+      (logged), and the setup screen only offers each language's own lengths.
   - **API**: CORS removed (the frontend is same-origin). New error codes
     `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
     session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Unexpected
