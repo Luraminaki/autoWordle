@@ -26,9 +26,14 @@ const LAYOUT_ROWS = {
   ],
 };
 
-export function createKeyboard(container, { onLetter, onEnter, onBackspace }, layout = KeyboardLayout.QWERTY) {
+function keyLabel(key) {
+  if (key === 'backspace') return '⌫';
+  return key === 'enter' ? 'Enter' : key;
+}
+
+// Builds the layout's buttons, each calling `onKey` with its key name. Returns the buttons by key.
+function buildKeys(container, layout, onKey) {
   container.innerHTML = '';
-  const keyEls = new Map();
   const allKeyEls = new Map();
 
   for (const row of LAYOUT_ROWS[layout] || LAYOUT_ROWS[KeyboardLayout.QWERTY]) {
@@ -40,15 +45,21 @@ export function createKeyboard(container, { onLetter, onEnter, onBackspace }, la
       btn.type = 'button';
       btn.className = 'key';
       if (key === 'enter' || key === 'backspace') btn.classList.add('wide');
-      btn.textContent = key === 'backspace' ? '⌫' : key === 'enter' ? 'Enter' : key;
-      btn.addEventListener('click', () => handleKey(key));
+      btn.textContent = keyLabel(key);
+      btn.addEventListener('click', () => onKey(key));
       rowEl.appendChild(btn);
-      if (key.length === 1) keyEls.set(key, btn);
       allKeyEls.set(key, btn);
     }
 
     container.appendChild(rowEl);
   }
+  return allKeyEls;
+}
+
+export function createKeyboard(container, { onLetter, onEnter, onBackspace }, layout = KeyboardLayout.QWERTY) {
+  // handleKey is a function declaration below: hoisted, so already callable here.
+  const allKeyEls = buildKeys(container, layout, handleKey);
+  const keyEls = new Map([...allKeyEls].filter(([key]) => key.length === 1));
 
   // Physical key presses don't trigger the on-screen button's own `:active`
   // state, and a fast click's `:active` window is often too short to

@@ -15,7 +15,7 @@ const REVEAL_DURATION_MS = Number(
   getComputedStyle(document.documentElement).getPropertyValue('--tile-reveal-ms'),
 ) || 500;
 
-export function createBoard(container, wordLength, maxTries) {
+function buildRows(container, wordLength, maxTries) {
   container.innerHTML = '';
   const rows = [];
 
@@ -34,16 +34,61 @@ export function createBoard(container, wordLength, maxTries) {
     container.appendChild(rowEl);
     rows.push({ el: rowEl, tiles });
   }
+  return rows;
+}
 
+function labelTile(tile, letter, status) {
+  tile.textContent = letter;
+  tile.setAttribute('aria-label', `${letter}: ${statusLabel(status)}`);
+}
+
+// Flips the tiles one after the other; resolves once the last flip has finished.
+function revealTiles(tiles, word, statuses) {
+  tiles.forEach((tile, i) => {
+    labelTile(tile, word[i], statuses[i]);
+    setTimeout(() => {
+      tile.classList.add('reveal', `status-${statuses[i]}`);
+    }, i * REVEAL_STAGGER_MS);
+  });
+
+  const totalMs = (tiles.length - 1) * REVEAL_STAGGER_MS + REVEAL_DURATION_MS;
+  return new Promise((resolve) => setTimeout(resolve, totalMs));
+}
+
+function paintTiles(tiles, word, statuses) {
+  tiles.forEach((tile, i) => {
+    labelTile(tile, word[i], statuses[i]);
+    tile.classList.add('filled', `status-${statuses[i]}`);
+  });
+}
+
+function popTiles(tiles) {
+  tiles.forEach((tile, i) => {
+    setTimeout(() => tile.classList.add('win-pop'), i * WIN_POP_STAGGER_MS);
+  });
+}
+
+function restartShake(rowEl) {
+  rowEl.classList.remove('shake');
+  void rowEl.offsetWidth; // restart animation
+  rowEl.classList.add('shake');
+}
+
+// Shows the letters typed so far on a row's tiles, the rest empty.
+function showTyped(tiles, letters) {
+  tiles.forEach((tile, i) => {
+    tile.textContent = letters[i] || '';
+    tile.classList.toggle('filled', Boolean(letters[i]));
+  });
+}
+
+export function createBoard(container, wordLength, maxTries) {
+  const rows = buildRows(container, wordLength, maxTries);
   let currentRow = 0;
   let currentGuess = [];
 
   function renderCurrentRow() {
-    const { tiles } = rows[currentRow];
-    tiles.forEach((tile, i) => {
-      tile.textContent = currentGuess[i] || '';
-      tile.classList.toggle('filled', Boolean(currentGuess[i]));
-    });
+    showTyped(rows[currentRow].tiles, currentGuess);
   }
 
   // Internal only - no caller outside this module needs to know the row
@@ -75,56 +120,29 @@ export function createBoard(container, wordLength, maxTries) {
     },
 
     shakeCurrentRow() {
-      const { el } = rows[currentRow];
-      el.classList.remove('shake');
-      // eslint-disable-next-line no-void
-      void el.offsetWidth; // restart animation
-      el.classList.add('shake');
+      restartShake(rows[currentRow].el);
     },
 
     /** Reveals `word`/`pattern` (emoji string) on the current row, then advances. Resolves with per-letter statuses once the flip animation finishes. */
-    commitGuess(word, pattern) {
+    async commitGuess(word, pattern) {
       const statuses = emojiToStatuses(pattern);
-      const { tiles } = rows[currentRow];
-
-      tiles.forEach((tile, i) => {
-        tile.textContent = word[i];
-        tile.setAttribute('aria-label', `${word[i]}: ${statusLabel(statuses[i])}`);
-        setTimeout(() => {
-          tile.classList.add('reveal', `status-${statuses[i]}`);
-        }, i * REVEAL_STAGGER_MS);
-      });
-
+      const revealed = revealTiles(rows[currentRow].tiles, word, statuses);
       announce(`Guess ${word}: ${describeGuess(word, pattern)}.`);
 
       currentRow += 1;
       currentGuess = [];
 
-      const totalMs = (wordLength - 1) * REVEAL_STAGGER_MS + REVEAL_DURATION_MS;
-      return new Promise((resolve) => setTimeout(() => resolve(statuses), totalMs));
+      await revealed;
+      return statuses;
     },
 
     popWinningRow() {
-      const { tiles } = rows[currentRow - 1];
-      tiles.forEach((tile, i) => {
-        setTimeout(() => tile.classList.add('win-pop'), i * WIN_POP_STAGGER_MS);
-      });
+      popTiles(rows[currentRow - 1].tiles);
     },
 
     /** Replays past guesses/patterns instantly (no animation) - used to resume a session. */
     rehydrate(guesses, patterns) {
-      guesses.forEach((word, idx) => {
-        const pattern = patterns[idx];
-        const statuses = emojiToStatuses(pattern);
-        const { tiles } = rows[idx];
-
-        tiles.forEach((tile, i) => {
-          tile.textContent = word[i];
-          tile.setAttribute('aria-label', `${word[i]}: ${statusLabel(statuses[i])}`);
-          tile.classList.add('filled', `status-${statuses[i]}`);
-        });
-      });
-
+      guesses.forEach((word, idx) => paintTiles(rows[idx].tiles, word, emojiToStatuses(patterns[idx])));
       currentRow = guesses.length;
       currentGuess = [];
     },

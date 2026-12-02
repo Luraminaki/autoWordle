@@ -6,21 +6,19 @@ export const GameMode = {
   ASSISTED: 'GAME_MODE_ASSISTED',
 };
 
+// The build statuses precompute.js tells apart; any other one (running) shows as progress.
 export const PrecomputeStatus = {
   QUEUED: 'queued',
-  RUNNING: 'running',
   DONE: 'done',
   FAILED: 'failed',
 };
 
-// Every API response envelope's `status` field (webapp/api_schemas.py's StatusResponse).
+// The API response envelope's `status` values (webapp/api_schemas.py's StatusResponse) that
+// mean success; api.js treats every other one as a failure.
 export const StatusFunction = {
   SUCCESS: 'SUCCESS',
-  FAIL: 'FAIL',
   ONGOING: 'ONGOING',
   DONE: 'DONE',
-  ERROR: 'ERROR',
-  WARNING: 'WARNING',
 };
 
 const MODE_PREFIX = 'GAME_MODE_';

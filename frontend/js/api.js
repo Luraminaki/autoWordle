@@ -51,6 +51,22 @@ export class ApiError extends Error {
   }
 }
 
+// The message of a non-2xx answer: FastAPI's `detail` when the body has one, else the status code.
+async function httpErrorMessage(res, method, path) {
+  // Best-effort: FastAPI's default error shape is {detail: "..."} (e.g. a
+  // 429 from the rate limiter, or a 422 validation error) - surface that
+  // instead of a bare status code when it's there.
+  let detail;
+  try {
+    detail = (await res.json()).detail;
+  } catch {
+    // body wasn't JSON (or was empty) - fall through to the generic message
+  }
+  // A 422 lists one {msg, loc, ...} entry per invalid field.
+  if (Array.isArray(detail)) detail = detail.map((entry) => entry.msg).join('; ');
+  return detail || `${method} ${path} failed: HTTP ${res.status}`;
+}
+
 async function request(method, path, body) {
   let res;
   try {
@@ -62,25 +78,12 @@ async function request(method, path, body) {
     });
   } catch (err) {
     if (err.name === 'TimeoutError') {
-      throw new Error(`${method} ${path} timed out after ${REQUEST_TIMEOUT_MS / 1000}s`);
+      throw new Error(`${method} ${path} timed out after ${REQUEST_TIMEOUT_MS / 1000}s`, { cause: err });
     }
     throw err;
   }
 
-  if (!res.ok) {
-    // Best-effort: FastAPI's default error shape is {detail: "..."} (e.g. a
-    // 429 from the rate limiter, or a 422 validation error) - surface that
-    // instead of a bare status code when it's there.
-    let detail;
-    try {
-      detail = (await res.json()).detail;
-    } catch {
-      // body wasn't JSON (or was empty) - fall through to the generic message
-    }
-    // A 422 lists one {msg, loc, ...} entry per invalid field.
-    if (Array.isArray(detail)) detail = detail.map((entry) => entry.msg).join('; ');
-    throw new Error(detail || `${method} ${path} failed: HTTP ${res.status}`);
-  }
+  if (!res.ok) throw new Error(await httpErrorMessage(res, method, path));
 
   const data = await res.json();
 

@@ -26,20 +26,34 @@ function addHintsRow(container, label, value) {
   container.appendChild(row);
 }
 
-export function renderHints(container, guessStats) {
-  if (!guessStats) {
-    container.hidden = true;
-    container.innerHTML = '';
-    return;
+function addHeading(container, tag, text) {
+  const heading = document.createElement(tag);
+  heading.textContent = text;
+  container.appendChild(heading);
+}
+
+function chip(text) {
+  const el = document.createElement('span');
+  el.className = 'chip';
+  el.textContent = text;
+  return el;
+}
+
+// One chip per `{word: information}` entry, up to `limit`, then a "+N more" chip for the rest.
+function wordChips(entries, limit) {
+  const chips = document.createElement('div');
+  chips.className = 'chip-list';
+  for (const entry of entries.slice(0, limit)) {
+    const { word, information } = firstEntry(entry);
+    const wordChip = chip(word);
+    wordChip.title = `${information.toFixed(2)} bits`;
+    chips.appendChild(wordChip);
   }
+  if (entries.length > limit) chips.appendChild(chip(`+${entries.length - limit} more`));
+  return chips;
+}
 
-  container.hidden = false;
-  container.innerHTML = '';
-
-  const title = document.createElement('h3');
-  title.textContent = 'Solver hints';
-  container.appendChild(title);
-
+function addSummary(container, guessStats) {
   addHintsRow(container, 'Candidates remaining', String(guessStats.pool_words.length));
   addHintsRow(container, 'Information gained so far', `${guessStats.information.toFixed(2)} bits`);
 
@@ -47,81 +61,52 @@ export function renderHints(container, guessStats) {
     const { word, information } = firstEntry(guessStats.best_guess);
     addHintsRow(container, 'Best next guess', `${word} (${information.toFixed(2)} bits)`);
   }
+}
 
-  if (guessStats.pool_letters.length) {
-    const lettersHeading = document.createElement('h4');
-    lettersHeading.textContent = 'Letters still possible';
-    container.appendChild(lettersHeading);
+function addLetters(container, guessStats) {
+  if (!guessStats.pool_letters.length) return;
+  addHeading(container, 'h4', 'Letters still possible');
 
-    const chips = document.createElement('div');
-    chips.className = 'chip-list';
-    for (const letter of guessStats.pool_letters) {
-      const dupes = guessStats.pool_letters_dupes[letter];
-      const chip = document.createElement('span');
-      chip.className = 'chip';
-      chip.textContent = dupes > 1 ? `${letter} ×${dupes}` : letter;
-      chips.appendChild(chip);
-    }
-    container.appendChild(chips);
+  const chips = document.createElement('div');
+  chips.className = 'chip-list';
+  for (const letter of guessStats.pool_letters) {
+    const dupes = guessStats.pool_letters_dupes[letter];
+    chips.appendChild(chip(dupes > 1 ? `${letter} ×${dupes}` : letter));
   }
+  container.appendChild(chips);
+}
 
-  if (guessStats.pool_words.length) {
-    const wordsHeading = document.createElement('h4');
-    wordsHeading.textContent = 'Candidate words';
-    container.appendChild(wordsHeading);
+function addCandidates(container, guessStats) {
+  if (!guessStats.pool_words.length) return;
+  addHeading(container, 'h4', 'Candidate words');
+  container.appendChild(wordChips(guessStats.pool_words, MAX_CANDIDATES_SHOWN));
+}
 
-    const chips = document.createElement('div');
-    chips.className = 'chip-list';
-    for (const entry of guessStats.pool_words.slice(0, MAX_CANDIDATES_SHOWN)) {
-      const { word, information } = firstEntry(entry);
-      const chip = document.createElement('span');
-      chip.className = 'chip';
-      chip.textContent = word;
-      chip.title = `${information.toFixed(2)} bits`;
-      chips.appendChild(chip);
-    }
-    if (guessStats.pool_words.length > MAX_CANDIDATES_SHOWN) {
-      const more = document.createElement('span');
-      more.className = 'chip';
-      more.textContent = `+${guessStats.pool_words.length - MAX_CANDIDATES_SHOWN} more`;
-      chips.appendChild(more);
-    }
-    container.appendChild(chips);
-  }
-
+function addEliminationSuggestions(container, guessStats) {
   const rankKeys = Object.keys(guessStats.elimination_suggestions);
-  if (rankKeys.length) {
-    const suggHeading = document.createElement('h4');
-    suggHeading.textContent = 'Elimination suggestions';
-    container.appendChild(suggHeading);
+  if (!rankKeys.length) return;
+  addHeading(container, 'h4', 'Elimination suggestions');
 
-    for (const rank of rankKeys.sort((a, b) => Number(b) - Number(a))) {
-      const suggestions = guessStats.elimination_suggestions[rank];
-      const group = document.createElement('div');
-      group.className = 'elimination-group';
-
-      const groupHeading = document.createElement('h4');
-      groupHeading.textContent = `Covers ${rank} unknown letter${rank === '1' ? '' : 's'}`;
-      group.appendChild(groupHeading);
-
-      const chips = document.createElement('div');
-      chips.className = 'chip-list';
-      for (const entry of suggestions.slice(0, MAX_SUGGESTIONS_PER_RANK)) {
-        const { word, information } = firstEntry(entry);
-        const chip = document.createElement('span');
-        chip.className = 'chip';
-        chip.textContent = word;
-        chip.title = `${information.toFixed(2)} bits`;
-        chips.appendChild(chip);
-      }
-      if (suggestions.length > MAX_SUGGESTIONS_PER_RANK) {
-        const more = document.createElement('span');
-        more.className = 'chip';
-        more.textContent = `+${suggestions.length - MAX_SUGGESTIONS_PER_RANK} more`;
-        chips.appendChild(more);
-      }
-      group.appendChild(chips);
-      container.appendChild(group);
-    }
+  for (const rank of rankKeys.sort((a, b) => Number(b) - Number(a))) {
+    const group = document.createElement('div');
+    group.className = 'elimination-group';
+    addHeading(group, 'h4', `Covers ${rank} unknown letter${rank === '1' ? '' : 's'}`);
+    group.appendChild(wordChips(guessStats.elimination_suggestions[rank], MAX_SUGGESTIONS_PER_RANK));
+    container.appendChild(group);
   }
+}
+
+export function renderHints(container, guessStats) {
+  container.innerHTML = '';
+  if (!guessStats) {
+    container.hidden = true;
+    return;
+  }
+
+  container.hidden = false;
+  addHeading(container, 'h3', 'Solver hints');
+  addSummary(container, guessStats);
+  addLetters(container, guessStats);
+  addCandidates(container, guessStats);
+  addEliminationSuggestions(container, guessStats);
 }
