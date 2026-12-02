@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Before/after benchmark harness for the pattern-compendium / entropy pipeline.
 
-Builds a pattern compendium, populates a SQLite cache, and computes word
-entropy ("best opening") information for controlled synthetic word lists and
-the real bundled ``wordle`` answer list, reporting wall time, file size, and
-peak RSS for each stage - once for the original pure-Python pipeline
-(``legacy_compendium.build_pattern_compendium`` + ``legacy_compendium.compute_words_information``,
-no longer used by the real app but kept as the historical baseline) and once
-for the current one (``vectorized_compendium.stream_pattern_compendium_to_cache``
-+ ``entropy.rank_words_by_entropy``), so the comparison this script exists
-for stays meaningful instead of only measuring the side nothing uses anymore.
+Builds a pattern compendium, populates a SQLite cache, and computes word entropy ("best
+opening") information for controlled synthetic word lists and the real bundled ``wordle``
+answer list, reporting wall time, file size, and peak RSS for each stage - once for the
+original pure-Python pipeline (``legacy_compendium.build_pattern_compendium`` +
+``legacy_compendium.compute_words_information``, no longer used by the real app but kept as
+the historical baseline) and once for the current one
+(``vectorized_compendium.stream_pattern_compendium_to_cache`` +
+``entropy.rank_words_by_entropy``), so the comparison this script exists for stays
+meaningful instead of only measuring the side nothing uses anymore.
 
 Run with: ``python -m scripts.benchmarks.benchmark_compendium`` from the repository root.
 
@@ -28,7 +28,12 @@ import time
 from autoWordle.legacy import compendium_cache, entropy, legacy_compendium, vectorized_compendium
 from autoWordle.modules import statics, word_codec
 
-SHIFT = ord("a") - 10
+#: Patterns are packed one decimal digit per letter (feedback digits are 1 to 3).
+PATTERN_UNITS = 10
+#: Synthetic pool sizes benchmarked by default.
+DEFAULT_SIZES = [500, 1000]
+#: Word length benchmarked by default.
+DEFAULT_WORD_LENGTH = 5
 
 
 def make_synthetic_words(n: int, length: int = 5, seed: int = 0) -> set[tuple[int, ...]]:
@@ -46,7 +51,12 @@ def make_synthetic_words(n: int, length: int = 5, seed: int = 0) -> set[tuple[in
     words: set[tuple[int, ...]] = set()
 
     while len(words) < n:
-        words.add(tuple(ord(rng.choice(string.ascii_lowercase)) - SHIFT for _ in range(length)))
+        words.add(
+            tuple(
+                ord(rng.choice(string.ascii_lowercase)) - word_codec.LETTER_SHIFT
+                for _ in range(length)
+            )
+        )
 
     return words
 
@@ -81,7 +91,7 @@ def bench_old_pipeline(words: set[tuple[int, ...]]) -> None:
         db_path = pathlib.Path(tmp) / "bench_old.sqlite"
         tic = time.perf_counter()
 
-        patterns = [word_codec.tord_to_int(pattern, 10) for pattern in compendium]
+        patterns = [word_codec.tord_to_int(pattern, PATTERN_UNITS) for pattern in compendium]
         cache = compendium_cache.CacheDB(db_path, patterns, build_mode=True)
 
         for pattern, combinations in zip(patterns, compendium.values(), strict=True):
@@ -112,7 +122,8 @@ def bench_vectorized_pipeline(words: set[tuple[int, ...]], word_length: int) -> 
         word_length (int): Word length (needed to pre-create the right pattern tables).
     """
     patterns = [
-        word_codec.tord_to_int(pattern, 10) for pattern in statics.pattern_permutations(word_length)
+        word_codec.tord_to_int(pattern, PATTERN_UNITS)
+        for pattern in statics.pattern_permutations(word_length)
     ]
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -127,8 +138,8 @@ def bench_vectorized_pipeline(words: set[tuple[int, ...]], word_length: int) -> 
         size_mb = db_path.stat().st_size / (1024 * 1024)
         pairs = sum(sum(guess_counts.values()) for guess_counts in counter.values())
         print(
-            f"  [vectorized] stream_pattern_compendium_to_cache: {t_stream:8.3f}s  ({len(counter)} patterns, "
-            + f"{pairs} pairs, {size_mb:.2f} MB)"
+            f"  [vectorized] stream_pattern_compendium_to_cache: {t_stream:8.3f}s  "
+            + f"({len(counter)} patterns, {pairs} pairs, {size_mb:.2f} MB)"
         )
 
     tic = time.perf_counter()
@@ -138,30 +149,15 @@ def bench_vectorized_pipeline(words: set[tuple[int, ...]], word_length: int) -> 
     print(f"  [vectorized] total:                               {t_stream + t_info:8.3f}s")
 
 
-def run_size(n: int, word_length: int = 5) -> None:
-    """Run and print both pipelines' benchmarks for one synthetic word pool size.
+def bench_both(title: str, words: set[tuple[int, ...]], word_length: int) -> None:
+    """Run and print both pipelines' benchmarks for one word pool.
 
     Args:
-        n (int): Number of distinct synthetic words to generate.
+        title (str): What the pool is, for the report.
+        words (set[tuple[int, ...]]): Word pool.
         word_length (int): Word length.
     """
-    words = make_synthetic_words(n, word_length)
-    print(f"--- synthetic n={n} ---")
-    bench_old_pipeline(words)
-    bench_vectorized_pipeline(words, word_length)
-    print(f"peak RSS so far:             {peak_rss_mb():8.1f} MB")
-    print()
-
-
-def run_real(word_file: pathlib.Path, word_length: int = 5) -> None:
-    """Run and print both pipelines' benchmarks against a real word list file.
-
-    Args:
-        word_file (pathlib.Path): Path to a newline-delimited word list.
-        word_length (int): Word length to filter to.
-    """
-    words = word_codec.get_words_list(word_file, word_length, SHIFT)
-    print(f"--- real file={word_file.name} n={len(words)} ---")
+    print(f"--- {title} n={len(words)} ---")
     bench_old_pipeline(words)
     bench_vectorized_pipeline(words, word_length)
     print(f"peak RSS so far:             {peak_rss_mb():8.1f} MB")
@@ -171,16 +167,31 @@ def run_real(word_file: pathlib.Path, word_length: int = 5) -> None:
 def main() -> None:
     """Parse CLI args and run the requested benchmark sizes."""
     parser = argparse.ArgumentParser(description=__doc__)
-    _ = parser.add_argument("--sizes", type=int, nargs="*", default=[500, 1000])
-    _ = parser.add_argument("--real-file", type=str, default="")
-    _ = parser.add_argument("--word-length", type=int, default=5)
+    _ = parser.add_argument(
+        "--sizes",
+        type=int,
+        nargs="*",
+        default=DEFAULT_SIZES,
+        help="synthetic word pool sizes to benchmark (default: %(default)s)",
+    )
+    _ = parser.add_argument(
+        "--real-file", type=str, default="", help="also benchmark this word list file"
+    )
+    _ = parser.add_argument(
+        "--word-length",
+        type=int,
+        default=DEFAULT_WORD_LENGTH,
+        help="word length (default: %(default)s)",
+    )
     args = parser.parse_args()
 
     for n in args.sizes:
-        run_size(n, args.word_length)
+        bench_both("synthetic", make_synthetic_words(n, args.word_length), args.word_length)
 
     if args.real_file:
-        run_real(pathlib.Path(args.real_file), args.word_length)
+        real_file = pathlib.Path(args.real_file)
+        words = word_codec.get_words_list(real_file, args.word_length, word_codec.LETTER_SHIFT)
+        bench_both(f"real file={real_file.name}", words, args.word_length)
 
 
 if __name__ == "__main__":

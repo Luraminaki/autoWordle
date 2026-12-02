@@ -1,163 +1,178 @@
 #!/usr/bin/env python3
 """Manual self-play benchmark harness: plays autoWordle against itself and reports win-rate stats.
 
+Run from the repository root: `python -m scripts.benchmarks.testouille_wordle`.
+
 @author: Luraminaki
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
-# ===================================================================================================
+import dataclasses
 import logging
 import pathlib
 import random
+import statistics
 import time
+from typing import TYPE_CHECKING
 
 from autoWordle.app import logging_utils
 from autoWordle.modules import helpers, statics, wordle
 
-# ===================================================================================================
+if TYPE_CHECKING:
+    from autoWordle.modules.computing import Tord
 
 logger = logging.getLogger(__name__)
 
+#: Word list played, relative to the repository root.
+WORDS_FILE = "data/wordle.txt"
+#: Letters per word.
+WORD_LENGTH = 5
+#: Guesses a game allows before it counts as lost.
+MAX_TRIES = 6
+#: Games played (at most one per word of the list).
+MAX_GAMES = 5
+#: Open with the ranking's best word instead of a random one.
+BEST_OPENING = True
 
-def init_game(
-    language_launcher: helpers.LangLauncher,
-    word: tuple[int, ...],
-    best_opening: bool,
-    cptr_games: int,
-) -> tuple[tuple[int, ...], tuple[int, ...], wordle.Wordle]:
+
+@dataclasses.dataclass(frozen=True)
+class GameStats:
+    """Summary of a benchmark run."""
+
+    games: int
+    average_tries: float
+    median_tries: float
+    min_tries: int
+    max_tries: int
+    lucky_guesses: int
+    failed_games: int
+
+
+def play_game(language_launcher: helpers.LangLauncher, word: "Tord", max_tries: int) -> int:
+    """Play one game against `word`, always guessing the solver's best word.
+
+    Args:
+        language_launcher (helpers.LangLauncher): The word list and its ranking.
+        word (Tord): The answer.
+        max_tries (int): Guesses allowed; the game is cut at twice as many.
+
+    Returns:
+        int: Guesses used, the winning one included.
+    """
     game = wordle.Wordle(language_launcher)
     game.word = word
+    win_pattern = (statics.StatusLetter.EXACT.value,) * len(word)
+    guess = (
+        language_launcher.words_information[0][0]
+        if BEST_OPENING
+        else random.choice(sorted(language_launcher.words))
+    )
 
-    word_str = "".join(chr(ord_letter + game.shift) for ord_letter in game.word)
-    logger.info("Starting game n°%d", cptr_games + 1)
-    logger.info("Word to guess is: %s", word_str)
-
-    guess = random.choice(list(game.language_launcher.words))
-    if best_opening:
-        guess = game.language_launcher.words_information[0][0]
-
-    pattern = tuple([statics.StatusLetter.MISS.value] * len(word))
-
-    return guess, pattern, game
-
-
-def run_test(
-    language_launcher: helpers.LangLauncher,
-    word: tuple[int, ...],
-    best_opening: bool,
-    max_tries: int,
-    cptr_games: int,
-) -> int:
-    guess, _, game = init_game(language_launcher, word, best_opening, cptr_games)
-    win_p = tuple([statics.StatusLetter.EXACT.value] * len(word))
-
-    cptr_tries = 0
-
-    while cptr_tries < max_tries * 2:
-        logger.info("-------------------------------------------------------------")
-        guess_str = "".join(chr(ord_letter + game.shift) for ord_letter in guess)
+    for tries in range(1, max_tries * 2 + 1):
         logger.info(
             "Attempt n° %d -- Trying word: %s -- %d/%d",
-            cptr_tries + 1,
-            guess_str,
+            tries,
+            _spell(guess, game.shift),
             len(game.pool_words),
             len(language_launcher.words),
         )
-
-        if (pattern := game.submit_guess(guess)) == win_p or not pattern or pattern is None:
-            break
-
+        pattern = game.submit_guess(guess)
+        if not pattern or pattern == win_pattern:
+            return tries
         if game.submit_guess_and_pattern(guess, pattern) is None:
-            break
-
+            return tries
         # `best_guesses` already reflects the current pool - pool-only entropy
         # while it's still large, full-dictionary-vs-current-pool entropy once
         # it's small enough that a same-family cluster is plausible (see
         # `wordle.FULL_SCAN_POOL_THRESHOLD`).
         guess = game.best_guesses[0][0]
-        cptr_tries = cptr_tries + 1
-
-    return cptr_tries
+    return max_tries * 2
 
 
-def show_stats(nb_guesses: list[int], max_tries: int, cptr_games: int, tac: float) -> None:
-    nb_guesses.sort()
-    mid = cptr_games // 2
-    median_guesses = (
-        nb_guesses[mid] if cptr_games % 2 == 0 else (nb_guesses[mid] + nb_guesses[mid + 1]) / 2
+def _spell(word: "Tord", shift: int) -> str:
+    """Turn an encoded word back into text, for the log.
+
+    Args:
+        word (Tord): Encoded word.
+        shift (int): The launcher's letter offset.
+
+    Returns:
+        str: The word.
+    """
+    return "".join(chr(letter + shift) for letter in word)
+
+
+def summarize(tries_per_game: list[int], max_tries: int) -> GameStats:
+    """Summarize the guesses each game took.
+
+    Args:
+        tries_per_game (list[int]): Guesses used by each game (at least one game).
+        max_tries (int): Guesses allowed: a game using more is lost.
+
+    Returns:
+        GameStats: The summary.
+    """
+    return GameStats(
+        games=len(tries_per_game),
+        average_tries=round(statistics.fmean(tries_per_game), 2),
+        median_tries=statistics.median(tries_per_game),
+        min_tries=min(tries_per_game),
+        max_tries=max(tries_per_game),
+        lucky_guesses=tries_per_game.count(1),
+        failed_games=sum(1 for tries in tries_per_game if tries > max_tries),
     )
-    failed_games = 0
 
-    for over_try in range(max_tries + 1, (max_tries * 2) + 1, 1):
-        try:
-            idx = nb_guesses.index(over_try)
-            failed_games = len(nb_guesses[idx:])
-            break
-        except ValueError:
-            continue
 
+def log_stats(stats: GameStats, max_tries: int, elapsed: float) -> None:
+    """Log a run's summary.
+
+    Args:
+        stats (GameStats): The summary.
+        max_tries (int): Guesses allowed per game.
+        elapsed (float): Duration of the run, in seconds.
+    """
     logger.info(
-        "END -- Played %d games in %s second(s) (%s second(s) / game)",
-        cptr_games,
-        round(tac, 2),
-        round(round(tac, 2) / cptr_games, 2),
+        "END -- Played %d games in %.2f second(s) (%.2f second(s) / game)",
+        stats.games,
+        elapsed,
+        elapsed / stats.games,
     )
-    logger.info("END -- Average tries is %s", round(sum(nb_guesses) / cptr_games, 2))
-    logger.info("END -- Median tries is %s", median_guesses)
-    logger.info("END -- (Min, Max) tries are (%d, %d)", min(nb_guesses), max(nb_guesses))
-    logger.info("END -- %d Lucky guess (1st try)", nb_guesses.count(1))
-    logger.info("END -- %d Game Over (More than %d tries)", failed_games, max_tries)
+    logger.info("END -- Average tries is %s", stats.average_tries)
+    logger.info("END -- Median tries is %s", stats.median_tries)
+    logger.info("END -- (Min, Max) tries are (%d, %d)", stats.min_tries, stats.max_tries)
+    logger.info("END -- %d Lucky guess (1st try)", stats.lucky_guesses)
+    logger.info("END -- %d Game Over (More than %d tries)", stats.failed_games, max_tries)
 
 
 def main() -> None:
-    file_path = "data/wordle.txt"
-    best_opening = True
-    max_chars = 5
-    max_tries = 6
-
-    language_launcher = helpers.LangLauncher(file_path, best_opening, max_chars)
-    max_games = 5  # len(language_launcher.words) # 0 and 1 are forbidden !
-
-    if max_games <= 1:
-        logger.error("ABORTING -- Not enough max_games: %d (Must be greater than 1)", max_games)
-        return
-
-    nb_guesses: list[int] = []
-
+    """Play `MAX_GAMES` games, one per word of the list in its order, and log the summary."""
+    language_launcher = helpers.LangLauncher(
+        WORDS_FILE, compute_best_opening=BEST_OPENING, word_length=WORD_LENGTH
+    )
+    tries_per_game: list[int] = []
     tic = time.perf_counter()
 
-    cptr_games = 0
-    for word in language_launcher.words:
-        cptr_tries = run_test(language_launcher, word, best_opening, max_tries, cptr_games)
+    for game_number, word in enumerate(sorted(language_launcher.words)[:MAX_GAMES], start=1):
+        logger.info(
+            "Starting game n°%d, word to guess: %s",
+            game_number,
+            _spell(word, language_launcher.shift),
+        )
+        tries = play_game(language_launcher, word, MAX_TRIES)
+        if tries > MAX_TRIES:
+            logger.warning("FAIL -- no solution found in %d attempts or fewer", MAX_TRIES)
+        tries_per_game.append(tries)
 
-        if cptr_tries == max_tries:
-            logger.warning(
-                "FAIL -- autoWordle failed to find a solution in %d (or less) attempts", max_tries
-            )
-
-        logger.info("##############################################################")
-
-        nb_guesses.append(cptr_tries + 1)
-
-        cptr_games = cptr_games + 1
-
-        if cptr_games == max_games:
-            break
-
-    tac = time.perf_counter() - tic
-
-    show_stats(nb_guesses, max_tries, cptr_games, tac)
+    log_stats(summarize(tries_per_game, MAX_TRIES), MAX_TRIES, time.perf_counter() - tic)
 
 
 if __name__ == "__main__":
-    logging_utils.configure_logging(log_file_stem=pathlib.Path(__file__).stem)
+    # The log goes next to this script, not into the working directory (the repository root).
+    logging_utils.configure_logging(log_file_stem=str(pathlib.Path(__file__).with_suffix("")))
     main()
-    # import cProfile
-    # cProfile.runctx('main()',
-    #                 globals=globals(), locals=locals(),
-    #                 filename=pathlib.Path(f"{pathlib.Path(__file__).stem}.prof").as_posix())
 
 
+# To profile: cProfile.runctx("main()", globals(), locals(), filename="testouille_wordle.prof")
 # To run with PyPy
 # - Download PyPy https://www.pypy.org/
 # - Run `pypy -m ensurepip`
