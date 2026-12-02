@@ -171,6 +171,21 @@ def test_create_refuses_a_language_or_length_without_a_word_list(
     assert (body["status"], body["error"]) == ("ERROR", "UNAVAILABLE_LANGUAGE_LENGTH")
 
 
+def _mixed_root(tmp_path: "pathlib.Path") -> "pathlib.Path":
+    """Lay out an app root holding the mini list and the mixed-length list.
+
+    Args:
+        tmp_path (pathlib.Path): Pytest's per-test temporary directory.
+
+    Returns:
+        pathlib.Path: The app root.
+    """
+    root = write_app_root(tmp_path)
+    mixed_list = (root / DATA_FOLDER / MIXED_LANG).with_suffix(MINI_WORDS_FILE.suffix)
+    _ = mixed_list.write_text("\n".join(MIXED_WORDS), encoding="utf-8")
+    return root
+
+
 @pytest.fixture(name="mixed_client")
 def mixed_client_fixture(tmp_path: "pathlib.Path") -> "Iterator[TestClient]":
     """Start the app on an app root holding the mini list and the mixed-length list.
@@ -181,11 +196,25 @@ def mixed_client_fixture(tmp_path: "pathlib.Path") -> "Iterator[TestClient]":
     Yields:
         TestClient: A client of the started application.
     """
-    root = write_app_root(tmp_path)
-    mixed_list = (root / DATA_FOLDER / MIXED_LANG).with_suffix(MINI_WORDS_FILE.suffix)
-    _ = mixed_list.write_text("\n".join(MIXED_WORDS), encoding="utf-8")
-    with TestClient(main.create_app(root, setup_logging=False)) as test_client:
+    with TestClient(main.create_app(_mixed_root(tmp_path), setup_logging=False)) as test_client:
         yield test_client
+
+
+def test_a_stored_game_at_a_length_no_longer_allowed_is_not_loaded(
+    tmp_path: "pathlib.Path",
+) -> None:
+    """After `max_word_length` is lowered, a stored 6-letter game is gone, not loaded anyway."""
+    root = _mixed_root(tmp_path)
+    with TestClient(main.create_app(root, setup_logging=False)) as client:
+        session_uuid = create_session(client, lang=MIXED_LANG, word_length=6)["session_uuid"]
+    _ = write_app_root(root, max_word_length=WORD_LENGTH)  # the config changed, the data kept
+
+    with TestClient(main.create_app(root, setup_logging=False)) as client:
+        stats = post_session(client, SESSION_STATS_URL, session_uuid)
+        sources = client.get(APP_SOURCES_URL).json()["app_sources"]
+
+    assert (stats["status"], stats["error"]) == ("ERROR", "SESSION_NOT_FOUND")
+    assert list(sources["langs"][MIXED_LANG]["pre_computed"]) == ["5"]
 
 
 def test_app_sources_offer_every_allowed_length_a_list_has(mixed_client: "TestClient") -> None:

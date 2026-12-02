@@ -201,17 +201,21 @@ def _install_play_launcher(
     needs nothing but the word list, so any other length it has words of is
     loaded on first use (tens of milliseconds) instead of being refused.
 
+    Checked here, not left to the callers: a stored session (or a queued
+    build) may name a length the server no longer allows after a config change.
+
     Args:
         app_sources (schemas.AppSources): Shared application sources, updated in place.
         lang (str): Language stem, a known language.
-        word_length (int): Word length, inside the allowed range (checked by the caller).
+        word_length (int): Word length.
 
     Returns:
         helpers.LangLauncher | None: The launcher, or `None` if the list has no
-        word of this length.
+        word of this length or the length is outside
+        `min_word_length`..`max_word_length`.
     """
     lang_source = app_sources.langs[lang]
-    if word_length not in lang_source.word_lengths:
+    if word_length not in lang_source.word_lengths or not app_sources.config.allows(word_length):
         return None
 
     with _REFRESH_LOCK:
