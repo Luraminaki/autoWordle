@@ -64,6 +64,30 @@ def test_get_data_paths_naming_convention(tmp_path: "pathlib.Path") -> None:
     assert words_information_file == tmp_path / "wordle_5_info.csv"
 
 
+#: What another build writing the same ranking has put in its temporary file so far.
+OTHER_WRITER_CONTENT = "crane,5.8\n"
+
+
+def test_save_words_information_leaves_another_writers_file_alone(
+    tmp_path: "pathlib.Path",
+) -> None:
+    """Each writer has its own temporary file: a concurrent build's half-written one is untouched.
+
+    Every writer used to share `<file>.partial`, so two builds of one combination (a
+    restarted build next to the one presumed dead) could move each other's half files.
+    """
+    path = tmp_path / "info.csv"
+    shared_partial = tmp_path / "info.csv.partial"
+    _ = shared_partial.write_text(OTHER_WRITER_CONTENT, encoding="utf-8")
+    words_information = [(encode("crane"), 5.87321), (encode("slate"), 4.12345)]
+
+    word_codec.save_words_information(path, words_information, word_codec.LETTER_SHIFT)
+
+    assert shared_partial.read_text(encoding="utf-8") == OTHER_WRITER_CONTENT
+    assert word_codec.load_words_information(path, word_codec.LETTER_SHIFT) == words_information
+    assert sorted(child.name for child in tmp_path.iterdir()) == ["info.csv", "info.csv.partial"]
+
+
 def test_save_and_load_words_information_round_trip(tmp_path: "pathlib.Path") -> None:
     """A ranking written to CSV reads back identical."""
     words_information = [(encode("crane"), 5.87321), (encode("slate"), 4.12345)]

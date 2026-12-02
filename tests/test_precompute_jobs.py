@@ -8,7 +8,14 @@ import pytest
 from autoWordle.app import precompute_jobs, precompute_store
 from autoWordle.modules import statics
 from autoWordle.webapp import app_state
-from tests.support import LANG, OTHER_WORD_LENGTH, UNKNOWN_LANG, WORD_LENGTH, mini_launcher
+from tests.support import (
+    LANG,
+    OTHER_WORD_LENGTH,
+    UNKNOWN_LANG,
+    WORD_LENGTH,
+    claim_job,
+    mini_launcher,
+)
 
 if TYPE_CHECKING:
     import pathlib
@@ -65,10 +72,10 @@ def test_run_hands_the_queue_on_after_a_successful_build(
     The queued 6-letter build fails (the mini list has no such word): it is still
     run, and the queue ends with both jobs finished.
     """
-    _ = jobs.request(LANG, WORD_LENGTH)
+    job = claim_job(jobs, LANG, WORD_LENGTH)
     _ = jobs.request(LANG, OTHER_WORD_LENGTH)
 
-    precompute_jobs.run_precompute_job(app_sources, jobs, LANG, WORD_LENGTH)
+    precompute_jobs.run_precompute_job(app_sources, jobs, job)
 
     assert _status(jobs, WORD_LENGTH) == ("done", "")
     assert _status(jobs, OTHER_WORD_LENGTH) == (
@@ -82,10 +89,10 @@ def test_run_hands_the_queue_on_after_a_failed_build(
     app_sources: "schemas.AppSources", jobs: precompute_store.PrecomputeJobStore
 ) -> None:
     """A failed build is marked failed with the generic message, then the queue goes on."""
-    _ = jobs.request(LANG, OTHER_WORD_LENGTH)
+    job = claim_job(jobs, LANG, OTHER_WORD_LENGTH)
     _ = jobs.request(LANG, WORD_LENGTH)
 
-    precompute_jobs.run_precompute_job(app_sources, jobs, LANG, OTHER_WORD_LENGTH)
+    precompute_jobs.run_precompute_job(app_sources, jobs, job)
 
     assert _status(jobs, OTHER_WORD_LENGTH) == (
         "failed",
@@ -99,14 +106,13 @@ def test_request_short_circuits_when_the_data_is_already_built(
     app_sources: "schemas.AppSources", jobs: precompute_store.PrecomputeJobStore
 ) -> None:
     """With the ranking loaded, a request answers `done` and records no job."""
-    _ = jobs.request(LANG, WORD_LENGTH)
-    precompute_jobs.run_precompute_job(app_sources, jobs, LANG, WORD_LENGTH)
+    precompute_jobs.run_precompute_job(app_sources, jobs, claim_job(jobs, LANG, WORD_LENGTH))
     jobs_before = jobs.prune_finished(retention_seconds=0)
 
     result = precompute_jobs.request_precompute(app_sources, jobs, LANG, WORD_LENGTH)
 
     assert jobs_before == 1
-    assert (result.status, result.position, result.should_start) == (
+    assert (result.status, result.position, result.job is not None) == (
         statics.PrecomputeStatus.DONE,
         None,
         False,

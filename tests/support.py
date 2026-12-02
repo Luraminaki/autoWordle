@@ -13,7 +13,7 @@ from autoWordle.webapp import app_state
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from autoWordle.app import schemas
+    from autoWordle.app import precompute_records, schemas
     from autoWordle.modules.computing import Tord
 
 #: The small synthetic 5-letter word list every app-level test plays on.
@@ -159,8 +159,9 @@ def build_solver_data(app_sources: "schemas.AppSources", directory: pathlib.Path
     """
     jobs = precompute_store.PrecomputeJobStore(directory / app_state.PRECOMPUTE_JOBS_DB_FILE)
     try:
-        assert precompute_jobs.request_precompute(app_sources, jobs, LANG, WORD_LENGTH).should_start
-        precompute_jobs.run_precompute_job(app_sources, jobs, LANG, WORD_LENGTH)
+        job = precompute_jobs.request_precompute(app_sources, jobs, LANG, WORD_LENGTH).job
+        assert job is not None
+        precompute_jobs.run_precompute_job(app_sources, jobs, job)
     finally:
         jobs.close()
 
@@ -217,3 +218,21 @@ def stall_behind_a_dead_worker(
     _ = state.jobs.request(LANG, running)
     _ = state.jobs.request(LANG, queued)
     clock.advance(precompute_store.STALE_TIMEOUT_SECONDS + 1)
+
+
+def claim_job(
+    jobs: precompute_store.PrecomputeJobStore, lang: str, word_length: int
+) -> "precompute_records.ClaimedJob":
+    """Request a build that must start right away, and return the claim its runner holds.
+
+    Args:
+        jobs (precompute_store.PrecomputeJobStore): The job store.
+        lang (str): Language to build.
+        word_length (int): Word length to build.
+
+    Returns:
+        precompute_records.ClaimedJob: The claim.
+    """
+    job = jobs.request(lang, word_length).job
+    assert job is not None
+    return job

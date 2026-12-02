@@ -14,13 +14,14 @@ from tests.support import (
     OTHER_WORD_LENGTH,
     UNKNOWN_LANG,
     WORD_LENGTH,
+    claim_job,
     stall_behind_a_dead_worker,
 )
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
-    from autoWordle.app import schemas
+    from autoWordle.app import precompute_records, schemas
     from autoWordle.webapp import app_state
     from tests.support import FakeClock
 
@@ -49,20 +50,18 @@ class _Recorder:
         self,
         _app_sources: "schemas.AppSources",
         _job_store: precompute_store.PrecomputeJobStore,
-        lang: str,
-        word_length: int,
+        job: "precompute_records.ClaimedJob",
     ) -> None:
         """Record one scheduled build.
 
         Args:
             _app_sources (schemas.AppSources): Ignored.
             _job_store (precompute_store.PrecomputeJobStore): Ignored.
-            lang (str): Language to build.
-            word_length (int): Word length to build.
+            job (precompute_records.ClaimedJob): The job to build.
         """
-        self.calls.append((lang, word_length))
+        self.calls.append((job.lang, job.word_length))
         if self.jobs is not None:
-            _ = self.jobs.mark_done(lang, word_length)
+            _ = self.jobs.mark_done(job)
 
 
 def _failing_launcher(*_args: object, **_kwargs: object) -> helpers.LangLauncher:
@@ -114,7 +113,7 @@ def test_precompute_skips_the_job_store_when_data_is_already_built(
     """A second request for built data answers `done` without touching the job store at all."""
     _ = request_precompute(client)
 
-    def refuse(lang: str, word_length: int) -> precompute_store.PrecomputeRequestResult:
+    def refuse(lang: str, word_length: int) -> "precompute_records.PrecomputeRequestResult":
         """Stand in for the job store's `request`, which must not be reached.
 
         Args:
@@ -181,8 +180,7 @@ def test_precompute_prunes_old_finished_jobs(
     client: "TestClient", state: "app_state.AppState", clock: "FakeClock"
 ) -> None:
     """Any `/precompute` call deletes the finished jobs older than the retention window."""
-    _ = state.jobs.request(LANG, OTHER_WORD_LENGTH)
-    _ = state.jobs.mark_done(LANG, OTHER_WORD_LENGTH)
+    _ = state.jobs.mark_done(claim_job(state.jobs, LANG, OTHER_WORD_LENGTH))
     clock.advance(precompute_store.FINISHED_RETENTION_SECONDS)
 
     _ = request_precompute(client)
@@ -217,8 +215,9 @@ def test_precompute_reclaims_a_stale_job_and_schedules_the_promoted_one(
 
 def test_queued_payload_shows_the_running_job_progress(state: "app_state.AppState") -> None:
     """A queued job's event carries the running job's live progress, not its own placeholders."""
-    _ = state.jobs.request(LANG, WORD_LENGTH)
-    state.jobs.update_progress(LANG, WORD_LENGTH, RUNNING_FRACTION, RUNNING_ETA_SECONDS)
+    state.jobs.update_progress(
+        claim_job(state.jobs, LANG, WORD_LENGTH), RUNNING_FRACTION, RUNNING_ETA_SECONDS
+    )
     _ = state.jobs.request(LANG, OTHER_WORD_LENGTH)
     queued = state.jobs.get_status(LANG, OTHER_WORD_LENGTH)
     assert queued is not None
@@ -245,19 +244,27 @@ def test_progress_streams_queued_then_running_then_done(
     client: "TestClient", state: "app_state.AppState", monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The stream follows the job through the queue and ends once it is done."""
-    _ = state.jobs.request(LANG, OTHER_WORD_LENGTH)
+    blocker = claim_job(state.jobs, LANG, OTHER_WORD_LENGTH)
     _ = state.jobs.request(LANG, WORD_LENGTH)
     real_get_status = state.jobs.get_status
-    # One transition before each poll after the first: the blocker ends, then the job.
-    transitions = iter(
-        [
-            lambda: None,
-            lambda: state.jobs.mark_done(LANG, OTHER_WORD_LENGTH),
-            lambda: state.jobs.mark_done(LANG, WORD_LENGTH),
-        ]
-    )
+    handed_on: list[precompute_records.ClaimedJob | None] = []
 
-    def scripted_get_status(lang: str, word_length: int) -> precompute_store.PrecomputeJobStatus:
+    def end_blocker() -> None:
+        """End the blocking build, which hands the queue on to the streamed job."""
+        handed_on.append(state.jobs.mark_done(blocker))
+
+    def end_job() -> None:
+        """End the streamed job's build."""
+        job = handed_on[0]
+        assert job is not None
+        _ = state.jobs.mark_done(job)
+
+    # One transition before each poll after the first: the blocker ends, then the job.
+    transitions = iter([lambda: None, end_blocker, end_job])
+
+    def scripted_get_status(
+        lang: str, word_length: int
+    ) -> "precompute_records.PrecomputeJobStatus":
         """Advance the queue one step, then read the job as the stream would.
 
         Args:
@@ -265,7 +272,7 @@ def test_progress_streams_queued_then_running_then_done(
             word_length (int): The job's word length.
 
         Returns:
-            precompute_store.PrecomputeJobStatus: The job after the step.
+            precompute_records.PrecomputeJobStatus: The job after the step.
         """
         _ = next(transitions)()
         job = real_get_status(lang, word_length)
@@ -308,7 +315,7 @@ def test_progress_stream_reports_an_unexpected_failure_as_its_last_event(
     """A crash mid-stream ends it with an INTERNAL_ERROR event (the response already started)."""
     _ = state.jobs.request(LANG, WORD_LENGTH)
 
-    def crash(lang: str, word_length: int) -> precompute_store.PrecomputeJobStatus:
+    def crash(lang: str, word_length: int) -> "precompute_records.PrecomputeJobStatus":
         """Stand in for the job lookup, crashing.
 
         Args:

@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from fastapi.responses import StreamingResponse
 
-from autoWordle.app import precompute_jobs, precompute_store
+from autoWordle.app import precompute_jobs, precompute_records, precompute_store
 from autoWordle.modules import statics
 from autoWordle.webapp import api_schemas, api_views, app_state
 
@@ -44,7 +44,7 @@ def precompute(
 ) -> api_schemas.PrecomputeResponse:
     """Trigger (or join) an exhaustive-data build for a language/word length.
 
-    Returns immediately - `should_start` in the underlying job-store result
+    Returns immediately - the claimed `job` in the underlying job-store result
     decides whether *this* request is the one that actually schedules the
     build as a background task (seconds, or minutes with `use_compendium`); a duplicate
     request for the same, already-running/queued combination just reports
@@ -74,10 +74,7 @@ def precompute(
     promoted = state.jobs.reclaim_stale_running()
     if promoted is not None:
         background_tasks.add_task(
-            precompute_jobs.run_precompute_job,
-            state.app_sources,
-            state.jobs,
-            *promoted,
+            precompute_jobs.run_precompute_job, state.app_sources, state.jobs, promoted
         )
 
     lang = request.lang.lower()
@@ -88,13 +85,9 @@ def precompute(
     except precompute_jobs.PrecomputeNotAllowedError as err:
         return api_views.error_response(response_type, str(err))
 
-    if result.should_start:
+    if result.job is not None:
         background_tasks.add_task(
-            precompute_jobs.run_precompute_job,
-            state.app_sources,
-            state.jobs,
-            lang,
-            request.word_length,
+            precompute_jobs.run_precompute_job, state.app_sources, state.jobs, result.job
         )
     return response_type(
         status=statics.StatusFunction.SUCCESS,
@@ -104,7 +97,7 @@ def precompute(
 
 
 def progress_payload(
-    job: precompute_store.PrecomputeJobStatus, jobs: precompute_store.PrecomputeJobStore
+    job: precompute_records.PrecomputeJobStatus, jobs: precompute_store.PrecomputeJobStore
 ) -> dict:
     """Build one SSE payload for a job's current status.
 
@@ -114,7 +107,7 @@ def progress_payload(
     never resolves, never terminates.
 
     Args:
-        job (precompute_store.PrecomputeJobStatus): The job to describe.
+        job (precompute_records.PrecomputeJobStatus): The job to describe.
         jobs (precompute_store.PrecomputeJobStore): The job store, for the running job.
 
     Returns:
@@ -180,7 +173,7 @@ async def _progress_events(
         # itself, so any open SSE connection is what restarts a stuck queue.
         promoted = state.jobs.reclaim_stale_running()
         if promoted is not None:
-            state.start_build(*promoted)
+            state.start_build(promoted)
 
         job = state.jobs.get_status(lang, word_length)
         if job is None:

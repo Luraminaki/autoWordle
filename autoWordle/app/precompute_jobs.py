@@ -12,9 +12,13 @@ needed and runs it, swapping the freshly built `LangLauncher` into the shared
 
 import functools
 import logging
+from typing import TYPE_CHECKING
 
-from autoWordle.app import precompute_store, schemas, sources
+from autoWordle.app import precompute_records, schemas, sources
 from autoWordle.modules import helpers, statics
+
+if TYPE_CHECKING:
+    from autoWordle.app import precompute_store
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +36,10 @@ PRECOMPUTE_FAILURE_MESSAGE = "Build failed - see server logs for details"
 
 def request_precompute(
     app_sources: schemas.AppSources,
-    job_store: precompute_store.PrecomputeJobStore,
+    job_store: "precompute_store.PrecomputeJobStore",
     lang: str,
     word_length: int,
-) -> precompute_store.PrecomputeRequestResult:
+) -> precompute_records.PrecomputeRequestResult:
     """Request an exhaustive-data build for `lang`/`word_length`.
 
     Only validates that `lang` is known - the actual build (in
@@ -59,7 +63,7 @@ def request_precompute(
         word_length (int): Word length to precompute.
 
     Returns:
-        precompute_store.PrecomputeRequestResult: Current status/queue
+        precompute_records.PrecomputeRequestResult: Current status/queue
         position, and whether the caller should run the build itself.
 
     Raises:
@@ -73,8 +77,8 @@ def request_precompute(
     # app_sources.langs[...] directly - see refresh_lang_launcher_if_stale.
     lang_launcher = sources.refresh_lang_launcher_if_stale(app_sources, lang, word_length)
     if lang_launcher is not None and lang_launcher.words_information:
-        return precompute_store.PrecomputeRequestResult(
-            status=statics.PrecomputeStatus.DONE, position=None, should_start=False
+        return precompute_records.PrecomputeRequestResult(
+            status=statics.PrecomputeStatus.DONE, position=None
         )
 
     return job_store.request(lang, word_length)
@@ -82,41 +86,38 @@ def request_precompute(
 
 def _build(
     app_sources: schemas.AppSources,
-    job_store: precompute_store.PrecomputeJobStore,
-    lang: str,
-    word_length: int,
+    job_store: "precompute_store.PrecomputeJobStore",
+    job: precompute_records.ClaimedJob,
 ) -> None:
-    """Build exhaustive data for one `(lang, word_length)` and swap it into `app_sources`.
+    """Build exhaustive data for one job's `(lang, word_length)` and swap it into `app_sources`.
 
     Args:
         app_sources (schemas.AppSources): Shared application sources, updated in place.
         job_store (precompute_store.PrecomputeJobStore): Receives the build's progress,
             which doubles as the job's liveness heartbeat.
-        lang (str): Language stem.
-        word_length (int): Word length.
+        job (precompute_records.ClaimedJob): The job to build.
     """
-    lang_file = app_sources.langs[lang].path
+    lang_file = app_sources.langs[job.lang].path
     new_launcher = helpers.LangLauncher(
         lang_file,
         compute_best_opening=True,
-        word_length=word_length,
-        progress_callback=functools.partial(job_store.update_progress, lang, word_length),
+        word_length=job.word_length,
+        progress_callback=functools.partial(job_store.update_progress, job),
         use_compendium=app_sources.config.use_compendium,
     )
     # A single item assignment: readers iterating `pre_computed` take a
     # `list()` snapshot first (see `sources.build_client_view`).
-    app_sources.langs[lang].pre_computed[str(word_length)] = schemas.PrecomputedEntry(
-        path=lang_file, length=word_length, lang_launcher=new_launcher, has_exhaustive_data=True
+    app_sources.langs[job.lang].pre_computed[str(job.word_length)] = schemas.PrecomputedEntry(
+        path=lang_file, length=job.word_length, lang_launcher=new_launcher, has_exhaustive_data=True
     )
 
 
 def run_precompute_job(
     app_sources: schemas.AppSources,
-    job_store: precompute_store.PrecomputeJobStore,
-    lang: str,
-    word_length: int,
+    job_store: "precompute_store.PrecomputeJobStore",
+    job: precompute_records.ClaimedJob,
 ) -> None:
-    """Build exhaustive data for `lang`/`word_length`, then dispatch the next queued job if any.
+    """Build exhaustive data for `job`, then run the next queued job if it hands one on.
 
     The background body scheduled via `fastapi.BackgroundTasks` by the
     `/precompute` route. Runs as a loop, not recursion - a long queue chained
@@ -128,21 +129,17 @@ def run_precompute_job(
             build completes - the freshly built `LangLauncher` replaces (or
             creates) `app_sources.langs[lang].pre_computed[str(word_length)]`.
         job_store (precompute_store.PrecomputeJobStore): Precompute job store.
-        lang (str): Language stem to build first.
-        word_length (int): Word length to build first.
+        job (precompute_records.ClaimedJob): The job to build first, claimed by the caller.
     """
-    current: tuple[str, int] | None = (lang, word_length)
+    current: precompute_records.ClaimedJob | None = job
 
     while current is not None:
-        current_lang, current_word_length = current
         try:
-            _build(app_sources, job_store, current_lang, current_word_length)
+            _build(app_sources, job_store, current)
         # Top-level handler of a background job: whatever failed, the job must be
         # marked failed and the queue handed on, or it stays 'running' forever.
         except Exception:  # pylint: disable=broad-exception-caught  # see the comment above
-            logger.exception("Precompute job failed for %s/%d", current_lang, current_word_length)
-            current = job_store.mark_failed(
-                current_lang, current_word_length, PRECOMPUTE_FAILURE_MESSAGE
-            )
+            logger.exception("Precompute job failed for %s/%d", current.lang, current.word_length)
+            current = job_store.mark_failed(current, PRECOMPUTE_FAILURE_MESSAGE)
             continue
-        current = job_store.mark_done(current_lang, current_word_length)
+        current = job_store.mark_done(current)

@@ -66,6 +66,11 @@
     - Stopping the server while a build restarted by a progress stream was
       running could close the build queue's database under it: shutdown now
       waits for the build.
+    - A build presumed dead (reclaimed as stale) that was in fact still
+      running could, when it finished, mark its failed job done and start
+      the next queued build while another one ran. Each build now owns its
+      job: a reclaimed or restarted build's progress and result are dropped,
+      and two builds of one word list no longer share a temporary file.
   - **API**: CORS removed (the frontend is same-origin). New error codes
     `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
     session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Unexpected

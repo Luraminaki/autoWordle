@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
 
-    from autoWordle.app import precompute_store, schemas
+    from autoWordle.app import precompute_records, precompute_store, schemas
     from tests.support import FakeClock
 
 #: The frontend's entry page.
@@ -163,24 +163,22 @@ def test_shutdown_waits_for_a_build_the_progress_stream_started(
 ) -> None:
     """A build still running when the server stops ends before the job store closes."""
     release = threading.Event()
-    next_jobs: list[tuple[str, int] | None] = []
+    next_jobs: list[precompute_records.ClaimedJob | None] = []
 
     def blocked_build(
         _app_sources: "schemas.AppSources",
         job_store: "precompute_store.PrecomputeJobStore",
-        lang: str,
-        word_length: int,
+        job: "precompute_records.ClaimedJob",
     ) -> None:
         """Stand in for the build: wait for the shutdown, then record the job's end.
 
         Args:
             _app_sources (schemas.AppSources): Ignored.
             job_store (precompute_store.PrecomputeJobStore): Store the job ends in.
-            lang (str): Language built.
-            word_length (int): Word length built.
+            job (precompute_records.ClaimedJob): The job built.
         """
         _ = release.wait()
-        next_jobs.append(job_store.mark_done(lang, word_length))
+        next_jobs.append(job_store.mark_done(job))
 
     monkeypatch.setattr(precompute_jobs, "run_precompute_job", blocked_build)
 

@@ -9,7 +9,7 @@ from autoWordle.app import precompute_store
 from autoWordle.legacy import compendium_cache
 from autoWordle.modules import sqlite_utils, statics
 from autoWordle.webapp import app_state
-from tests.support import WORD_LENGTH
+from tests.support import WORD_LENGTH, claim_job
 
 if TYPE_CHECKING:
     import pathlib
@@ -61,7 +61,7 @@ def test_mark_done_is_undone_when_handing_the_queue_on_fails(
 ) -> None:
     """Marking a job done and claiming the next one is all-or-nothing."""
     store = precompute_store.PrecomputeJobStore(tmp_path / app_state.PRECOMPUTE_JOBS_DB_FILE)
-    _ = store.request(LANG, WORD_LENGTH)
+    job = claim_job(store, LANG, WORD_LENGTH)
     _ = store.request(LANG, QUEUED_LENGTH)
 
     def fail_claim() -> None:
@@ -76,7 +76,7 @@ def test_mark_done_is_undone_when_handing_the_queue_on_fails(
     # between the two writes this test needs to see rolled back together.
     monkeypatch.setattr(store, "_claim_next_queued", fail_claim)
     with pytest.raises(InjectedError):
-        _ = store.mark_done(LANG, WORD_LENGTH)
+        _ = store.mark_done(job)
 
     status = store.get_status(LANG, WORD_LENGTH)
     assert status is not None

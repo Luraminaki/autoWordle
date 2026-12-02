@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.app.precompute_store.PrecomputeJobStore`."""
 
+import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
@@ -8,11 +9,13 @@ import pytest
 from autoWordle.app import precompute_store
 from autoWordle.modules import statics
 from autoWordle.webapp import app_state
+from tests.support import claim_job
 
 if TYPE_CHECKING:
     import pathlib
     from collections.abc import Iterator
 
+    from autoWordle.app import precompute_records
     from tests.support import FakeClock
 
 #: The first job requested: it runs.
@@ -48,7 +51,7 @@ def store_fixture(tmp_path: "pathlib.Path") -> "Iterator[precompute_store.Precom
 
 def _job(
     store: precompute_store.PrecomputeJobStore, job: tuple[str, int]
-) -> precompute_store.PrecomputeJobStatus:
+) -> "precompute_records.PrecomputeJobStatus":
     """Read a job that must exist.
 
     Args:
@@ -56,18 +59,30 @@ def _job(
         job (tuple[str, int]): `(lang, word_length)`.
 
     Returns:
-        precompute_store.PrecomputeJobStatus: Its status.
+        precompute_records.PrecomputeJobStatus: Its status.
     """
     status = store.get_status(*job)
     assert status is not None
     return status
 
 
+def _combo(job: "precompute_records.ClaimedJob | None") -> tuple[str, int] | None:
+    """Name a claimed job by its combination (or `None`).
+
+    Args:
+        job (precompute_records.ClaimedJob | None): A claim.
+
+    Returns:
+        tuple[str, int] | None: `(lang, word_length)`, or `None` without a claim.
+    """
+    return None if job is None else (job.lang, job.word_length)
+
+
 def test_first_request_starts_immediately(store: precompute_store.PrecomputeJobStore) -> None:
     """With nothing running, the requester runs the build itself."""
     result = store.request(*FIRST)
 
-    assert (result.status, result.position, result.should_start) == (
+    assert (result.status, result.position, result.job is not None) == (
         statics.PrecomputeStatus.RUNNING,
         None,
         True,
@@ -80,7 +95,7 @@ def test_duplicate_request_does_not_restart(store: precompute_store.PrecomputeJo
 
     result = store.request(*FIRST)
 
-    assert (result.status, result.should_start) == (statics.PrecomputeStatus.RUNNING, False)
+    assert (result.status, result.job is not None) == (statics.PrecomputeStatus.RUNNING, False)
 
 
 def test_second_different_combo_queues_behind_running_job(
@@ -91,7 +106,7 @@ def test_second_different_combo_queues_behind_running_job(
 
     result = store.request(*SECOND)
 
-    assert (result.status, result.position, result.should_start) == (
+    assert (result.status, result.position, result.job is not None) == (
         statics.PrecomputeStatus.QUEUED,
         1,
         False,
@@ -118,21 +133,19 @@ def test_queue_position_breaks_ties_on_identical_timestamps(
 
     A coarse clock (about 15.6 ms on Windows) used to give both position 1.
     """
-    _ = store.request(*FIRST)
+    first = claim_job(store, *FIRST)
     _ = store.request(*SECOND)
     _ = store.request(*THIRD)
 
     assert (_job(store, SECOND).position, _job(store, THIRD).position) == (1, 2)
-    assert store.mark_done(*FIRST) == SECOND
+    assert _combo(store.mark_done(first)) == SECOND
 
 
 def test_update_progress_and_get_status_round_trip(
     store: precompute_store.PrecomputeJobStore,
 ) -> None:
     """Reported progress reads back."""
-    _ = store.request(*FIRST)
-
-    store.update_progress(*FIRST, FRACTION, ETA_SECONDS)
+    store.update_progress(claim_job(store, *FIRST), FRACTION, ETA_SECONDS)
 
     status = _job(store, FIRST)
     assert (status.status, status.fraction_done, status.eta_seconds) == (
@@ -149,11 +162,11 @@ def test_get_status_missing_job_returns_none(store: precompute_store.PrecomputeJ
 
 def test_mark_done_claims_next_queued_job(store: precompute_store.PrecomputeJobStore) -> None:
     """Finishing a job starts the oldest queued one; the rest move up."""
-    _ = store.request(*FIRST)
+    first = claim_job(store, *FIRST)
     _ = store.request(*SECOND)
     _ = store.request(*THIRD)
 
-    assert store.mark_done(*FIRST) == SECOND
+    assert _combo(store.mark_done(first)) == SECOND
 
     assert _job(store, FIRST).status == statics.PrecomputeStatus.DONE
     assert _job(store, SECOND).status == statics.PrecomputeStatus.RUNNING
@@ -164,19 +177,17 @@ def test_mark_done_with_empty_queue_returns_none(
     store: precompute_store.PrecomputeJobStore,
 ) -> None:
     """Nothing queued: nothing to run next."""
-    _ = store.request(*FIRST)
-
-    assert store.mark_done(*FIRST) is None
+    assert store.mark_done(claim_job(store, *FIRST)) is None
 
 
 def test_mark_failed_records_error_and_dispatches_next(
     store: precompute_store.PrecomputeJobStore,
 ) -> None:
     """A failed job keeps its error and still hands the queue on."""
-    _ = store.request(*FIRST)
+    first = claim_job(store, *FIRST)
     _ = store.request(*SECOND)
 
-    assert store.mark_failed(*FIRST, FAILURE) == SECOND
+    assert _combo(store.mark_failed(first, FAILURE)) == SECOND
 
     failed = _job(store, FIRST)
     assert (failed.status, failed.error) == (statics.PrecomputeStatus.FAILED, FAILURE)
@@ -191,7 +202,7 @@ def test_stale_running_job_is_reclaimed_by_a_new_request(
 
     result = store.request(*FIRST)
 
-    assert (result.status, result.should_start) == (statics.PrecomputeStatus.RUNNING, True)
+    assert (result.status, result.job is not None) == (statics.PrecomputeStatus.RUNNING, True)
 
 
 def test_running_job_at_the_stale_limit_is_not_reclaimed(
@@ -201,7 +212,7 @@ def test_running_job_at_the_stale_limit_is_not_reclaimed(
     _ = store.request(*FIRST)
     clock.advance(precompute_store.STALE_TIMEOUT_SECONDS)
 
-    assert store.request(*FIRST).should_start is False
+    assert store.request(*FIRST).job is None
     assert store.reclaim_stale_running() is None
 
 
@@ -234,7 +245,7 @@ def test_reclaim_stale_running_fails_crashed_job_and_promotes_queue(
     _ = store.request(*SECOND)
     clock.advance(STALE_AGE)
 
-    assert store.reclaim_stale_running() == SECOND
+    assert _combo(store.reclaim_stale_running()) == SECOND
 
     failed = _job(store, FIRST)
     assert failed.status == statics.PrecomputeStatus.FAILED
@@ -265,21 +276,20 @@ def test_get_running_job_ignores_a_stale_one(
 
 def test_done_job_can_be_requested_again(store: precompute_store.PrecomputeJobStore) -> None:
     """A finished combination can be rebuilt."""
-    _ = store.request(*FIRST)
-    _ = store.mark_done(*FIRST)
+    _ = store.mark_done(claim_job(store, *FIRST))
 
     result = store.request(*FIRST)
 
-    assert (result.status, result.should_start) == (statics.PrecomputeStatus.RUNNING, True)
+    assert (result.status, result.job is not None) == (statics.PrecomputeStatus.RUNNING, True)
 
 
 def test_prune_finished_keeps_recent_and_unfinished_jobs(
     store: precompute_store.PrecomputeJobStore, clock: "FakeClock"
 ) -> None:
     """Only finished jobs at least as old as the retention are deleted."""
-    _ = store.request(*FIRST)
+    first = claim_job(store, *FIRST)
     _ = store.request(*SECOND)
-    _ = store.mark_done(*FIRST)
+    _ = store.mark_done(first)
     clock.advance(precompute_store.FINISHED_RETENTION_SECONDS - 1)
     kept = store.prune_finished(precompute_store.FINISHED_RETENTION_SECONDS)
     clock.advance(1)
@@ -289,3 +299,98 @@ def test_prune_finished_keeps_recent_and_unfinished_jobs(
     assert (kept, pruned) == (0, 1)
     assert store.get_status(*FIRST) is None
     assert _job(store, SECOND).status == statics.PrecomputeStatus.RUNNING
+
+
+def test_a_reclaimed_build_ending_late_neither_revives_nor_hands_on(
+    store: precompute_store.PrecomputeJobStore, clock: "FakeClock"
+) -> None:
+    """A build reclaimed as stale but still alive can't end its job or claim the next one.
+
+    It used to flip its FAILED row to DONE and claim the third job while the second ran:
+    two builds at once.
+    """
+    first = claim_job(store, *FIRST)
+    _ = store.request(*SECOND)
+    _ = store.request(*THIRD)
+    clock.advance(STALE_AGE)
+    assert _combo(store.reclaim_stale_running()) == SECOND
+
+    store.update_progress(first, FRACTION, ETA_SECONDS)
+
+    assert store.mark_done(first) is None
+    assert _job(store, FIRST).status == statics.PrecomputeStatus.FAILED
+    assert _job(store, FIRST).fraction_done == 0.0
+    assert _job(store, SECOND).status == statics.PrecomputeStatus.RUNNING
+    assert _job(store, THIRD).status == statics.PrecomputeStatus.QUEUED
+
+
+def test_a_restarted_build_locks_its_presumed_dead_predecessor_out(
+    store: precompute_store.PrecomputeJobStore, clock: "FakeClock"
+) -> None:
+    """Restarting a stale combination gives it a new owner: the old build's reports are dropped."""
+    stale = claim_job(store, *FIRST)
+    clock.advance(STALE_AGE)
+    fresh = claim_job(store, *FIRST)
+
+    store.update_progress(stale, FRACTION, ETA_SECONDS)
+    assert store.mark_failed(stale, FAILURE) is None
+
+    restarted = _job(store, FIRST)
+    assert (restarted.status, restarted.fraction_done, restarted.error) == (
+        statics.PrecomputeStatus.RUNNING,
+        0.0,
+        "",
+    )
+    assert store.mark_done(fresh) is None
+    assert _job(store, FIRST).status == statics.PrecomputeStatus.DONE
+
+
+def test_reclaim_fails_every_stale_row_and_keeps_one_build_at_a_time(
+    store: precompute_store.PrecomputeJobStore, clock: "FakeClock"
+) -> None:
+    """Two stale rows (left by two dead workers) are both failed, and one job is promoted."""
+    first = claim_job(store, *FIRST)
+    _ = store.request(*SECOND)
+    _ = store.request(*THIRD)
+    _ = store.mark_done(first)  # SECOND now runs...
+    clock.advance(STALE_AGE)  # ...and dies.
+    _ = claim_job(store, *FIRST)  # FIRST is rebuilt alongside the dead SECOND...
+    clock.advance(STALE_AGE)  # ...and dies too.
+
+    assert _combo(store.reclaim_stale_running()) == THIRD
+    assert _job(store, FIRST).status == statics.PrecomputeStatus.FAILED
+    assert _job(store, SECOND).status == statics.PrecomputeStatus.FAILED
+
+
+def test_reclaim_promotes_nothing_while_a_live_build_runs(
+    store: precompute_store.PrecomputeJobStore, clock: "FakeClock"
+) -> None:
+    """A stale row next to a live build is failed, but the queue waits for the live one."""
+    _ = claim_job(store, *FIRST)
+    _ = store.request(*SECOND)
+    clock.advance(STALE_AGE)
+    _ = claim_job(store, *THIRD)  # FIRST went silent: THIRD takes the free slot.
+
+    assert store.reclaim_stale_running() is None
+    assert _job(store, FIRST).status == statics.PrecomputeStatus.FAILED
+    assert _job(store, SECOND).status == statics.PrecomputeStatus.QUEUED
+
+
+def test_an_older_database_gains_the_owner_column(tmp_path: "pathlib.Path") -> None:
+    """A job database from before ownership tokens is migrated on open."""
+    path = tmp_path / app_state.PRECOMPUTE_JOBS_DB_FILE
+    db = sqlite3.connect(path)
+    _ = db.execute(
+        "CREATE TABLE precompute_jobs (lang TEXT NOT NULL, word_length INTEGER NOT NULL, "
+        + "status TEXT NOT NULL, fraction_done REAL NOT NULL DEFAULT 0.0, "
+        + "eta_seconds REAL NOT NULL DEFAULT 0.0, error TEXT NOT NULL DEFAULT '', "
+        + "created_timestamp REAL NOT NULL, updated_timestamp REAL NOT NULL, "
+        + "PRIMARY KEY (lang, word_length))"
+    )
+    db.close()
+
+    store = precompute_store.PrecomputeJobStore(path)
+    try:
+        assert store.mark_done(claim_job(store, *FIRST)) is None
+    finally:
+        store.close()

@@ -85,6 +85,20 @@ def transaction(db: sqlite3.Connection) -> "Generator[sqlite3.Connection]":
     _ = db.execute("COMMIT")
 
 
+def add_missing_column(db: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    """Add `column` to `table` unless it already has it: a schema migration for an older file.
+
+    Args:
+        db (sqlite3.Connection): Connection to migrate.
+        table (str): Table name - a fixed constant at each call site, not user input.
+        column (str): Column name - same constraint as `table`.
+        definition (str): Column type and constraints, e.g. `"TEXT NOT NULL DEFAULT ''"`.
+    """
+    columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        _ = db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def delete_older_than(
     db: sqlite3.Connection,
     table: str,

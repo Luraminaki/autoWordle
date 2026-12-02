@@ -11,6 +11,8 @@ mechanics stay separate from the higher-level per-language orchestration.
 
 import csv
 import logging
+import os
+import threading
 from typing import TYPE_CHECKING
 
 import unidecode
@@ -159,7 +161,9 @@ def save_words_information(
         words_information (WordsInformation): Words ranked by entropy.
         shift (int): Ordinal shift used to decode letters back to characters.
     """
-    partial = path.with_name(f"{path.name}.partial")
+    # One temporary file per writer: a build presumed dead (see `precompute_store`) can
+    # still be writing while its replacement writes too; each must move a whole file.
+    partial = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.partial")
 
     # `newline=''` is required by the stdlib csv module whenever it does the
     # line-ending writing itself: without it, Python's universal-newline text

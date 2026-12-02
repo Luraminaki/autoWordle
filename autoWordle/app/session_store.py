@@ -104,12 +104,10 @@ class SessionStore:
 
         with self.lock, sqlite_utils.transaction(self.db):
             _ = self.db.execute(_CREATE_TABLE)
-            columns = {row[1] for row in self.db.execute("PRAGMA table_info(sessions)")}
             # A database created before the lost-update guard has no `version` column yet.
-            if "version" not in columns:
-                _ = self.db.execute(
-                    "ALTER TABLE sessions ADD COLUMN version INTEGER NOT NULL DEFAULT 0"
-                )
+            sqlite_utils.add_missing_column(
+                self.db, "sessions", "version", "INTEGER NOT NULL DEFAULT 0"
+            )
 
     @staticmethod
     def _build_row(session: models.GameSession) -> dict[str, Any]:
