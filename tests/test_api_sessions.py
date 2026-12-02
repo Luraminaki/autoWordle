@@ -230,6 +230,22 @@ def test_session_lives_until_its_ttl_then_is_purged(
     assert post_session(client, SESSION_STATS_URL, session_uuid)["error"] == "SESSION_NOT_FOUND"
 
 
+def test_an_expired_session_is_not_found_before_it_is_purged(
+    client: "TestClient", state: "app_state.AppState", clock: "FakeClock"
+) -> None:
+    """Idle for the TTL, a session can't be played even though nothing purged it yet."""
+    session_uuid = new_session(client)
+    clock.advance(SESSION_TTL_SECONDS - 1)
+    alive = post_session(client, SESSION_STATS_URL, session_uuid)
+    clock.advance(1)
+
+    expired = post_session(client, SUBMIT_URL, session_uuid, word=GUESS)
+
+    assert alive["status"] == "SUCCESS"
+    assert expired["error"] == "SESSION_NOT_FOUND"
+    assert state.sessions.count() == 1
+
+
 def test_a_guess_keeps_the_session_alive(client: "TestClient", clock: "FakeClock") -> None:
     """Submitting a guess refreshes the activity time: the TTL restarts from it."""
     session_uuid = new_session(client)

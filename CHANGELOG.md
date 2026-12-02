@@ -72,6 +72,9 @@
       the next queued build while another one ran. Each build now owns its
       job: a reclaimed or restarted build's progress and result are dropped,
       and two builds of one word list no longer share a temporary file.
+    - An expired session stayed playable until someone created a game or
+      opened the setup screen (which purge them): it's now refused as
+      `SESSION_NOT_FOUND` as soon as it's idle for `SESSION_TTL_SECONDS`.
     - Many simultaneous solver requests could exhaust a 512 MB instance
       (40 full-list rankings on `fr.txt` at 8 letters: +579 MB): at most one
       ranking per usable CPU now runs at once, and pattern codes take half

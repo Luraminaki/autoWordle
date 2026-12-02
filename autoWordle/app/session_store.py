@@ -24,6 +24,7 @@ same session can't both apply their change (the loser gets `False` back).
 import dataclasses
 import json
 import logging
+import time
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
@@ -194,18 +195,23 @@ class SessionStore:
         return saved
 
     def load(self, session_uuid: str) -> models.GameSession | None:
-        """Load a session by `session_uuid`.
+        """Load a live session by `session_uuid`.
+
+        A session idle for the configured TTL is expired even before
+        `delete_expired` removes it (that only runs when a game is created or
+        the active games are counted), by the same `>=` rule.
 
         Args:
             session_uuid (str): Session to load.
 
         Returns:
             models.GameSession | None: The session, or `None` if it doesn't
-            exist, or its language/word length is no longer available.
+            exist, has expired, or its language/word length is no longer available.
         """
         with self.lock:
             cursor = self.db.execute(
-                "SELECT * FROM sessions WHERE session_uuid = ?", (session_uuid,)
+                "SELECT * FROM sessions WHERE session_uuid = ? AND (? - last_active_timestamp) < ?",
+                (session_uuid, time.time(), self.app_sources.config.session_ttl_seconds),
             )
             columns = [description[0] for description in cursor.description]
             row = cursor.fetchone()
