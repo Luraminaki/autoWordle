@@ -18,12 +18,14 @@ from autoWordle.modules import helpers, statics, word_codec
 
 if TYPE_CHECKING:
     import pathlib
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
 # Serializes the slow path of `refresh_lang_launcher_if_stale`, so concurrent
-# requests (routes run in a thread pool) don't each load the same launcher.
-_REFRESH_LOCK = threading.Lock()
+# requests (routes run in a thread pool) don't each load the same launcher, and
+# every install of a launcher. Reentrant: the refresh installs while holding it.
+_REFRESH_LOCK = threading.RLock()
 
 
 @overload
@@ -143,19 +145,46 @@ def refresh_lang_launcher_if_stale(
         logger.info(
             "Detected exhaustive data for %s/%d built elsewhere - loading it", lang, word_length
         )
-        fresh_launcher = helpers.LangLauncher(
-            lang_path,
-            compute_best_opening=True,
-            word_length=word_length,
-            use_compendium=app_sources.config.use_compendium,
+        return install_ranked_launcher(app_sources, lang, word_length)
+
+
+def install_ranked_launcher(
+    app_sources: schemas.AppSources,
+    lang: str,
+    word_length: int,
+    progress_callback: "Callable[[float, float], None] | None" = None,
+) -> helpers.LangLauncher:
+    """Load `(lang, word_length)`'s ranking (building it if it's not on disk) and install it.
+
+    Shared by the refresh above and by a precompute build. The (possibly long)
+    load runs outside `_REFRESH_LOCK`; swapping the entry in takes it, so it
+    never interleaves with a refresh's check-then-install.
+
+    Args:
+        app_sources (schemas.AppSources): Shared application sources, updated in place.
+        lang (str): Language stem, a known language.
+        word_length (int): Word length.
+        progress_callback (Callable[[float, float], None] | None): Forwarded to the
+            build, if one runs.
+
+    Returns:
+        helpers.LangLauncher: The launcher now in `app_sources`.
+    """
+    lang_path = app_sources.langs[lang].path
+    launcher = helpers.LangLauncher(
+        lang_path,
+        compute_best_opening=True,
+        word_length=word_length,
+        progress_callback=progress_callback,
+        use_compendium=app_sources.config.use_compendium,
+    )
+    with _REFRESH_LOCK:
+        # A single item assignment: readers iterating `pre_computed` take a
+        # `list()` snapshot first (see `build_client_view`).
+        app_sources.langs[lang].pre_computed[str(word_length)] = schemas.PrecomputedEntry(
+            path=lang_path, length=word_length, lang_launcher=launcher, has_exhaustive_data=True
         )
-        lang_source.pre_computed[str(word_length)] = schemas.PrecomputedEntry(
-            path=lang_path,
-            length=word_length,
-            lang_launcher=fresh_launcher,
-            has_exhaustive_data=True,
-        )
-    return fresh_launcher
+    return launcher
 
 
 def close_lang_launchers(app_sources: schemas.AppSources) -> None:

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from autoWordle.app import precompute_jobs, precompute_store
+from autoWordle.app import precompute_jobs, precompute_store, sources
 from autoWordle.modules import statics
 from autoWordle.webapp import app_state
 from tests.support import (
@@ -107,3 +107,33 @@ def test_request_short_circuits_when_the_data_is_already_built(
         False,
     )
     assert jobs.get_status(LANG, WORD_LENGTH) is None
+
+
+def test_a_build_installs_its_launcher_under_the_refresh_lock(
+    app_sources: "schemas.AppSources",
+    jobs: precompute_store.PrecomputeJobStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The finished build swaps its launcher in while holding the lock refreshes check under."""
+    installed_while_locked: list[bool] = []
+
+    class _WatchingLock:
+        """Stands in for `sources._REFRESH_LOCK`, noting whether the launcher got installed."""
+
+        def __enter__(self) -> None:
+            """Take the lock: nothing installed yet."""
+            installed_while_locked.append(False)
+
+        def __exit__(self, *_exc: object) -> None:
+            """Release it, noting whether the ranked launcher is in place now.
+
+            Args:
+                *_exc (object): Ignored exception details.
+            """
+            installed_while_locked[-1] = bool(mini_launcher(app_sources).words_information)
+
+    monkeypatch.setattr(sources, "_REFRESH_LOCK", _WatchingLock())
+
+    precompute_jobs.run_precompute_job(app_sources, jobs, claim_job(jobs, LANG, WORD_LENGTH))
+
+    assert installed_while_locked == [True]

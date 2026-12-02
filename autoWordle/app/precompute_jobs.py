@@ -14,17 +14,17 @@ import functools
 import logging
 from typing import TYPE_CHECKING
 
-from autoWordle.app import precompute_records, schemas, sources
-from autoWordle.modules import helpers, statics
+from autoWordle.app import precompute_records, sources
+from autoWordle.modules import statics
 
 if TYPE_CHECKING:
-    from autoWordle.app import precompute_store
+    from autoWordle.app import precompute_store, schemas
 
 logger = logging.getLogger(__name__)
 
 
 def request_precompute(
-    app_sources: schemas.AppSources,
+    app_sources: "schemas.AppSources",
     job_store: "precompute_store.PrecomputeJobStore",
     lang: str,
     word_length: int,
@@ -68,7 +68,7 @@ def request_precompute(
 
 
 def _build(
-    app_sources: schemas.AppSources,
+    app_sources: "schemas.AppSources",
     job_store: "precompute_store.PrecomputeJobStore",
     job: precompute_records.ClaimedJob,
 ) -> None:
@@ -80,23 +80,16 @@ def _build(
             which doubles as the job's liveness heartbeat.
         job (precompute_records.ClaimedJob): The job to build.
     """
-    lang_file = app_sources.langs[job.lang].path
-    new_launcher = helpers.LangLauncher(
-        lang_file,
-        compute_best_opening=True,
-        word_length=job.word_length,
+    _ = sources.install_ranked_launcher(
+        app_sources,
+        job.lang,
+        job.word_length,
         progress_callback=functools.partial(job_store.update_progress, job),
-        use_compendium=app_sources.config.use_compendium,
-    )
-    # A single item assignment: readers iterating `pre_computed` take a
-    # `list()` snapshot first (see `sources.build_client_view`).
-    app_sources.langs[job.lang].pre_computed[str(job.word_length)] = schemas.PrecomputedEntry(
-        path=lang_file, length=job.word_length, lang_launcher=new_launcher, has_exhaustive_data=True
     )
 
 
 def run_precompute_job(
-    app_sources: schemas.AppSources,
+    app_sources: "schemas.AppSources",
     job_store: "precompute_store.PrecomputeJobStore",
     job: precompute_records.ClaimedJob,
 ) -> None:
