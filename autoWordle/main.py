@@ -9,18 +9,16 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI, staticfiles
+from fastapi import FastAPI, Request, Response, staticfiles  # noqa: TC002 FastAPI reads the route annotations at runtime
 from fastapi.responses import JSONResponse
 
 from autoWordle.app import logging_utils, paths, schemas
 from autoWordle.modules import statics
-from autoWordle.webapp import api_schemas, api_views, app_state, precompute_views
+from autoWordle.webapp import api_schemas, api_views, app_state, frontend, precompute_views
 
 if TYPE_CHECKING:
     import pathlib
     from collections.abc import AsyncGenerator, Callable
-
-    from fastapi import Request
 
 logger = logging.getLogger(__name__)
 
@@ -130,12 +128,42 @@ def create_app(app_root: "pathlib.Path | None" = None, *, setup_logging: bool = 
     fastapi_app.include_router(precompute_views.route)
 
     frontend_dir = root / FRONTEND_DIR
-    if frontend_dir.is_dir():
-        fastapi_app.mount(
-            "/", staticfiles.StaticFiles(directory=frontend_dir, html=True), name="autoWordle"
-        )
+    site = frontend.load_frontend(frontend_dir) if frontend_dir.is_dir() else None
+    if site is not None:
+        _serve_frontend(fastapi_app, site, frontend_dir)
+    # Every answer gets its Cache-Control (see webapp/frontend.py), API ones included.
+    fastapi_app.add_middleware(frontend.CacheHeaders, frontend=site)
 
     return fastapi_app
+
+
+def _serve_frontend(
+    fastapi_app: FastAPI, site: frontend.Frontend, frontend_dir: "pathlib.Path"
+) -> None:
+    """Serve the rewritten index page at `/`, and the frontend's files as they are.
+
+    Args:
+        fastapi_app (FastAPI): The application, its API routers already included.
+        site (frontend.Frontend): The loaded frontend.
+        frontend_dir (pathlib.Path): Its directory.
+    """
+
+    def index(request: Request) -> Response:
+        """Answer the index page with every stylesheet and module versioned.
+
+        Args:
+            request (Request): The page request.
+
+        Returns:
+            Response: The page, or a 304.
+        """
+        return frontend.index_response(site, request)
+
+    for path in ("/", f"/{frontend.INDEX_FILE}"):
+        fastapi_app.add_api_route(path, index, methods=["GET"], include_in_schema=False)
+    fastapi_app.mount(
+        "/", staticfiles.StaticFiles(directory=frontend_dir, html=True), name="autoWordle"
+    )
 
 
 app = create_app()
