@@ -1,0 +1,138 @@
+name: CI
+
+# Python checks and tests, the frontend's lint and unit tests, and the end-to-end suite in
+# Chromium. None of it changes what Render installs or runs (`pip install -U .`).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the project with its dev tools
+        run: pip install ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format
+        run: ruff format --check .
+
+      # pyproject.toml points basedpyright at a local .venv; CI has the runner's Python instead.
+      - name: basedpyright
+        run: basedpyright --pythonpath "$(command -v python)"
+
+      - name: pylint
+        run: pylint autoWordle tests scripts
+
+      # radon and vulture report findings without failing: any output fails the step.
+      - name: radon (nothing above grade B)
+        run: |
+          out=$(radon cc -s -n C autoWordle scripts)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+
+      - name: vulture (no dead code)
+        run: |
+          out=$(vulture --min-confidence 80 --ignore-names cls autoWordle scripts | grep -v "unused import" || true)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+
+  python-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # tests/test_frontend_unit.py runs the Node unit tests too: give it the Node they need.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install the project with its dev tools
+        run: pip install ".[dev]"
+
+      - name: pytest (everything but the end-to-end tests)
+        run: pytest -m "not e2e"
+
+  frontend:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The majors package.json's engines accept that are current.
+        node-version: ['24', '26']
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install the lint tooling
+        run: npm ci
+
+      - name: ESLint
+        run: npx --no-install eslint .
+
+      - name: Unit tests
+        run: npm test
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the project with its dev tools
+        run: pip install ".[dev]"
+
+      - name: Read the Playwright version
+        id: playwright
+        run: echo "version=$(python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+
+      # The browser build is tied to the Playwright version: one cache per version.
+      - name: Cache the Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      # Installs Chromium's system libraries every time; the browser itself only on a cache miss.
+      - name: Install Chromium
+        run: playwright install --with-deps chromium
+
+      - name: pytest (end-to-end tests)
+        run: pytest -m e2e
