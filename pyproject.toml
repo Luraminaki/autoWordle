@@ -37,6 +37,10 @@ dev = [
     "pylint>=3.3",
     "radon>=6",
     "vulture>=2.14",
+    # End-to-end tests (tests/e2e/): Chromium driven from pytest. The browser itself is a
+    # separate download: `playwright install chromium`.
+    "pytest-playwright>=0.10,<1",
+    "playwright>=1.65.2,<2",
 ]
 
 [tool.setuptools]
@@ -62,7 +66,14 @@ reportUnknownLambdaType = "none"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # A new deprecation or other warning fails the suite instead of scrolling by.
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # pytest-playwright 0.10's stand-in `base_url` fixture (used without pytest-base-url) is a
+    # session fixture on an instance: pytest 9 deprecates that. Its code, not ours, and only it.
+    "ignore:Session-scoped fixtures defined as instance methods are deprecated\\.\\nInstance attributes set in the 'base_url' fixture:pytest.PytestRemovedIn10Warning",
+]
+# `pytest -m "not e2e"` is the fast path; plain `pytest` runs everything, e2e included.
+markers = ["e2e: end-to-end test driving the real server in Chromium (needs `playwright install chromium`)"]
 
 [tool.ruff]
 line-length = 100

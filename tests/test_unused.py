@@ -31,8 +31,9 @@ if TYPE_CHECKING:
 
 #: Methods a library calls by name: ``ast.NodeTransformer.visit`` dispatches each name node to
 #: ``visit_Name`` (the duplication test's renamer), and pydantic-settings asks a settings
-#: class for its sources through ``settings_customise_sources``.
-FRAMEWORK_HOOKS = {"visit_Name", "settings_customise_sources"}
+#: class for its sources through ``settings_customise_sources``, and pytest calls a conftest's
+#: ``pytest_collection_modifyitems`` once the tests are collected.
+FRAMEWORK_HOOKS = {"visit_Name", "settings_customise_sources", "pytest_collection_modifyitems"}
 #: Decorators registering a function a framework calls: FastAPI routes (``@route.get``,
 #: ``@route.post``) are called per request, pydantic validators (``@field_validator``,
 #: ``@model_validator``) on validation.
@@ -404,13 +405,13 @@ def test_planted_dead_code_is_found() -> None:
     assert unreferenced({"m.py": product}) == [
         "m.py:5 dead",
         "m.py:7 hinted",
-        "m.py:14 documented",
-        "m.py:16 only_in_docstring",
-        "m.py:17 recursive",
-        "m.py:19 Parser",
-        "m.py:29 not_registered",
+        "m.py:15 documented",
+        "m.py:17 only_in_docstring",
+        "m.py:18 recursive",
+        "m.py:20 Parser",
+        "m.py:30 not_registered",
         "m.py:11 unread",
-        "m.py:20 handle_endtag",
+        "m.py:21 handle_endtag",
         "m.py:2 UNUSED",
     ]
 

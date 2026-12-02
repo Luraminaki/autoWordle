@@ -28,6 +28,22 @@ if TYPE_CHECKING:
     from autoWordle.app import schemas
 
 
+#: Marker of the end-to-end tests (registered in `pyproject.toml`).
+E2E_MARKER = "e2e"
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Run the end-to-end tests last, after every other test.
+
+    Playwright's sync API keeps an asyncio loop running in the main thread from its first
+    test to the end of the session: any test calling `asyncio.run` after it would fail.
+
+    Args:
+        items (list[pytest.Item]): The collected tests, reordered in place.
+    """
+    items.sort(key=lambda item: item.get_closest_marker(E2E_MARKER) is not None)
+
+
 @pytest.fixture(autouse=True)
 def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hide the developer's own `AUTOWORDLE_*` variables: tests set the ones they need.
