@@ -306,10 +306,16 @@ class GuessStats(BaseModel):
     `webapp.api_schemas.GuessStatsResponse` HTTP response by the route handler.
     """
 
+    # Candidates remaining; `pool_words` lists only the best of them
+    # (`display.HINT_CANDIDATES_SHOWN`), as `elimination_suggestions` lists only
+    # the best of each group (`display.HINT_SUGGESTIONS_SHOWN`), whose sizes are in
+    # `elimination_counts`: the answer carries what the hints panel shows.
+    pool_size: int = 0
     pool_words: list[dict[str, float]] = Field(default_factory=list)
     pool_letters: list[str] = Field(default_factory=list)
     pool_letters_dupes: dict[str, int] = Field(default_factory=dict)
     elimination_suggestions: dict[int, list[dict[str, float]]] = Field(default_factory=dict)
+    elimination_counts: dict[int, int] = Field(default_factory=dict)
     # The single highest-entropy next guess (`wordle.Wordle.best_guesses[0]`) -
     # pool-only while the pool is still large, full-dictionary-vs-current-pool
     # once it's small enough to be worth the extra cost (see

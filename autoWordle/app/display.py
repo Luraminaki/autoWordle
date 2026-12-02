@@ -14,6 +14,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from autoWordle.modules.computing import Tord, WordsInformation
 
+#: Candidate words a hints answer lists, best first: what the hints panel shows before
+#: counting the rest as "+N more" (`frontend/js/statics.js` has the same value).
+HINT_CANDIDATES_SHOWN = 12
+#: Elimination suggestions a hints answer lists per group (same in `statics.js`).
+HINT_SUGGESTIONS_SHOWN = 5
+
 
 def convert_pool_words(
     pool: list[tuple[tuple[int, ...], float]], shift: int
@@ -83,31 +89,41 @@ def convert_pool_letters_dupes(pool_letters_dupes: dict[int, int], shift: int) -
 def convert_elimination_suggestions(
     suggestions: list["WordsInformation | None"], shift: int
 ) -> dict[int, list[dict[str, float]]]:
-    """Convert ranked elimination suggestions into display-ready entries.
+    """Convert the best elimination suggestions of each group into display-ready entries.
+
+    Only the first `HINT_SUGGESTIONS_SHOWN` of a group are converted (and sent):
+    the hints panel shows no more, and counts the rest (see
+    `count_elimination_suggestions`).
 
     Args:
         suggestions (list[WordsInformation | None]): Suggestions bucketed by number of
-            unknown letters covered.
+            unknown letters covered, each bucket best first.
         shift (int): Ordinal shift used to decode letters back to characters.
 
     Returns:
         dict[int, list[dict[str, float]]]: Suggestions keyed by number of
         unknown letters covered (0 to word_length) - the same index
-        `suggestions` itself already uses, not shifted by one.
+        `suggestions` itself already uses, not shifted by one. Empty groups are left out.
     """
-    elimination_suggestions: dict[int, list[dict[str, float]]] = {}
+    return {
+        nb_letters_covered: convert_pool_words(ranked[:HINT_SUGGESTIONS_SHOWN], shift)
+        for nb_letters_covered, ranked in enumerate(suggestions)
+        if ranked
+    }
 
-    for nb_letters_covered, ranked_suggestions in enumerate(suggestions):
-        if not ranked_suggestions:
-            continue
 
-        temp_suggs = [
-            {"".join(chr(ord_letter + shift) for ord_letter in suggestion): round(information, 5)}
-            for suggestion, information in ranked_suggestions
-        ]
+def count_elimination_suggestions(suggestions: list["WordsInformation | None"]) -> dict[int, int]:
+    """Count the elimination suggestions of each group, listed or not.
 
-        elimination_suggestions[nb_letters_covered] = (
-            elimination_suggestions.get(nb_letters_covered, []) + temp_suggs
-        )
+    Args:
+        suggestions (list[WordsInformation | None]): Suggestions bucketed by number of
+            unknown letters covered.
 
-    return elimination_suggestions
+    Returns:
+        dict[int, int]: Group size by number of unknown letters covered; empty groups left out.
+    """
+    return {
+        nb_letters_covered: len(ranked)
+        for nb_letters_covered, ranked in enumerate(suggestions)
+        if ranked
+    }

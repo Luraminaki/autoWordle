@@ -96,7 +96,22 @@ def test_initial_hints_report_the_best_opening_in_assisted_mode(client: "TestCli
 
     assert hints["best_guess"] == BEST_OPENING
     assert hints["information"] == FULL_POOL_INFORMATION
-    assert len(hints["pool_words"]) == MINI_WORD_COUNT
+    assert hints["pool_size"] == MINI_WORD_COUNT
+
+
+def test_hints_send_only_what_the_panel_shows(client: "TestClient") -> None:
+    """The best 12 candidates and 5 suggestions per group are listed, the rest only counted."""
+    build_solver_data(client)
+    session_uuid = new_session(client, statics.GameMode.GAME_MODE_ASSISTED)
+
+    hints = post_session(client, INITIAL_HINTS_URL, session_uuid)["guess_stats"]
+    listed = {rank: len(words) for rank, words in hints["elimination_suggestions"].items()}
+    counted = hints["elimination_counts"]
+
+    assert len(hints["pool_words"]) == 12
+    assert hints["pool_words"][0] == BEST_OPENING
+    assert listed == {rank: min(count, 5) for rank, count in counted.items()}
+    assert max(counted.values()) > 5
 
 
 def test_initial_hints_are_none_in_play_mode(client: "TestClient") -> None:

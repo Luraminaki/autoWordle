@@ -270,7 +270,8 @@ def test_get_initial_hints_reports_best_opening_before_any_guess(
 
     assert hints is not None
     assert hints.best_guess == {GUESS: 3.80583}
-    assert len(hints.pool_words) == MINI_WORD_COUNT
+    assert hints.pool_size == MINI_WORD_COUNT
+    assert hints.pool_words[0] == {GUESS: 3.80583}
     assert (session.meta.guesses, session.meta.current_tries) == ([], 0)
 
 

@@ -7,7 +7,7 @@ import { FakeElement, descendants, installFakeDom, textsOfClass } from './suppor
 installFakeDom();
 const { renderHints, showHintsMessage } = await import('../../frontend/js/hints.js');
 
-// Candidate words the panel lists before folding the rest into a "+N more" chip.
+// Candidate words the answer lists before the rest is only counted.
 const CANDIDATES_SHOWN = 12;
 // Elimination suggestions listed per rank before the "+N more" chip.
 const SUGGESTIONS_SHOWN = 5;
@@ -31,12 +31,14 @@ function entries(count, prefix) {
  */
 function guessStats(overrides = {}) {
   return {
+    pool_size: 2,
     pool_words: [{ table: 3.25 }, { cable: 1.5 }],
     information: 4.567,
     best_guess: { slate: 5.123 },
     pool_letters: ['a', 'b', 'l'],
     pool_letters_dupes: { a: 1, b: 1, l: 2 },
     elimination_suggestions: { 1: entries(1, 'one'), 3: entries(2, 'three') },
+    elimination_counts: { 1: 1, 3: 2 },
     ...overrides,
   };
 }
@@ -111,16 +113,27 @@ test('a candidate chip carries its information as a tooltip', () => {
   assert.deepEqual(chips.map((chip) => [chip.textContent, chip.title]), [['table', '3.25 bits'], ['cable', '1.50 bits']]);
 });
 
-test('long candidate lists are cut, the rest counted in a last chip', () => {
-  const stats = guessStats({ pool_words: entries(CANDIDATES_SHOWN + 3, 'w'), pool_letters: [], elimination_suggestions: {} });
+test('candidates the answer only counts are shown as one last chip', () => {
+  const stats = guessStats({
+    pool_size: CANDIDATES_SHOWN + 3,
+    pool_words: entries(CANDIDATES_SHOWN, 'w'),
+    pool_letters: [],
+    elimination_suggestions: {},
+  });
   renderHints(panel, stats);
   const chips = textsOfClass(panel, 'chip');
   assert.equal(chips.length, CANDIDATES_SHOWN + 1);
   assert.equal(chips.at(-1), '+3 more');
 });
 
-test('long suggestion lists are cut per rank, the rest counted in a last chip', () => {
-  const stats = guessStats({ pool_words: [], pool_letters: [], elimination_suggestions: { 2: entries(SUGGESTIONS_SHOWN + 2, 's') } });
+test('suggestions the answer only counts are shown as one last chip per group', () => {
+  const stats = guessStats({
+    pool_size: 0,
+    pool_words: [],
+    pool_letters: [],
+    elimination_suggestions: { 2: entries(SUGGESTIONS_SHOWN, 's') },
+    elimination_counts: { 2: SUGGESTIONS_SHOWN + 2 },
+  });
   renderHints(panel, stats);
   const chips = textsOfClass(panel, 'chip');
   assert.equal(chips.length, SUGGESTIONS_SHOWN + 1);
@@ -128,7 +141,7 @@ test('long suggestion lists are cut per rank, the rest counted in a last chip', 
 });
 
 test('empty sections and a missing best guess are left out', () => {
-  renderHints(panel, guessStats({ pool_words: [], best_guess: null, pool_letters: [], elimination_suggestions: {} }));
+  renderHints(panel, guessStats({ pool_size: 0, pool_words: [], best_guess: null, pool_letters: [], elimination_suggestions: {} }));
   assert.deepEqual(headings(panel), ['Solver hints']);
   assert.deepEqual(rows(panel), ['Candidates remaining: 0', 'Uncertainty left: 4.57 bits']);
 });

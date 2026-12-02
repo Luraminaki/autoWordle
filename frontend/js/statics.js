@@ -36,6 +36,12 @@ export const ErrorCode = {
 export const MAX_TRIES_LIMIT = 50;
 export const DEFAULT_MAX_TRIES = 6;
 
+// How many candidate words, and elimination suggestions per group, a hints answer
+// lists: app/display.py's HINT_CANDIDATES_SHOWN / HINT_SUGGESTIONS_SHOWN (a test
+// keeps them equal); the panel counts the rest.
+export const HINT_CANDIDATES_SHOWN = 12;
+export const HINT_SUGGESTIONS_SHOWN = 5;
+
 const MODE_PREFIX = 'GAME_MODE_';
 
 export function formatModeLabel(value) {

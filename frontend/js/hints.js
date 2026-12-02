@@ -1,8 +1,11 @@
 // Renders a schemas.GuessStats-shaped object into a solver-hints panel.
 // Shared by Assisted (game.js) and Solve (solve.js) screens.
+//
+// The server sends only the words the panel shows (HINT_CANDIDATES_SHOWN
+// candidates, HINT_SUGGESTIONS_SHOWN per elimination group) with the full
+// counts beside them (`pool_size`, `elimination_counts`); the rest is "+N more".
 
-const MAX_CANDIDATES_SHOWN = 12;
-const MAX_SUGGESTIONS_PER_RANK = 5;
+import { HINT_CANDIDATES_SHOWN, HINT_SUGGESTIONS_SHOWN } from './statics.js';
 
 function firstEntry(dictEntry) {
   const [word, information] = Object.entries(dictEntry)[0];
@@ -47,10 +50,11 @@ function chipList(texts) {
   return chips;
 }
 
-// One chip per `{word: information}` entry, up to `limit`, then a "+N more" chip for the rest.
-function wordChips(entries, limit) {
+// One chip per `{word: information}` entry, up to `limit`, then a "+N more"
+// chip for the rest of the `total` the list was cut from.
+function wordChips(entries, limit, total) {
   const shown = entries.slice(0, limit).map(firstEntry);
-  const more = entries.length > limit ? [`+${entries.length - limit} more`] : [];
+  const more = total > shown.length ? [`+${total - shown.length} more`] : [];
   const chips = chipList([...shown.map(({ word }) => word), ...more]);
   shown.forEach(({ information }, i) => {
     chips.children[i].title = `${information.toFixed(2)} bits`;
@@ -59,7 +63,7 @@ function wordChips(entries, limit) {
 }
 
 function addSummary(container, guessStats) {
-  addHintsRow(container, 'Candidates remaining', String(guessStats.pool_words.length));
+  addHintsRow(container, 'Candidates remaining', String(guessStats.pool_size));
   // log2 of the candidates left: 0 once the answer is known, lower is better.
   addHintsRow(container, 'Uncertainty left', `${guessStats.information.toFixed(2)} bits`);
 
@@ -84,7 +88,7 @@ function addLetters(container, guessStats) {
 function addCandidates(container, guessStats) {
   if (!guessStats.pool_words.length) return;
   addHeading(container, 'h4', 'Candidate words');
-  container.appendChild(wordChips(guessStats.pool_words, MAX_CANDIDATES_SHOWN));
+  container.appendChild(wordChips(guessStats.pool_words, HINT_CANDIDATES_SHOWN, guessStats.pool_size));
 }
 
 function addEliminationSuggestions(container, guessStats) {
@@ -96,7 +100,8 @@ function addEliminationSuggestions(container, guessStats) {
     const group = document.createElement('div');
     group.className = 'elimination-group';
     addHeading(group, 'h4', `Covers ${rank} unknown letter${rank === '1' ? '' : 's'}`);
-    group.appendChild(wordChips(guessStats.elimination_suggestions[rank], MAX_SUGGESTIONS_PER_RANK));
+    const suggestions = guessStats.elimination_suggestions[rank];
+    group.appendChild(wordChips(suggestions, HINT_SUGGESTIONS_SHOWN, guessStats.elimination_counts[rank]));
     container.appendChild(group);
   }
 }

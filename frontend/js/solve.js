@@ -127,7 +127,7 @@ function appendHistoryRow(word, pattern) {
 
 function showGuessStats(word, pattern, guessStats) {
   appendHistoryRow(word, pattern);
-  announce(`Guess ${word}: ${describeGuess(word, pattern)}. ${guessStats.pool_words.length} candidates remaining.`);
+  announce(`Guess ${word}: ${describeGuess(word, pattern)}. ${guessStats.pool_size} candidates remaining.`);
   renderHints(el.hints, guessStats);
   resetInputs();
 }

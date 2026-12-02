@@ -208,17 +208,22 @@ def _build_guess_stats(
         information (float): Remaining information, in bits.
 
     Returns:
-        schemas.GuessStats: The statistics, with words and letters as text.
+        schemas.GuessStats: The statistics, with words and letters as text, word
+        lists cut to what the hints panel shows.
     """
     pool_letters, pool_letters_dupes = computing.gather_pool_letters(pool)
     suggestions = computing.build_suggestion(
         ranking, pool_letters, pool_letters_dupes, letter_extractor
     )
+    # Only what the hints panel shows is converted and sent: the best candidates
+    # and suggestions, and how many there are (an en/6 opening was 282 KB).
     return schemas.GuessStats(
-        pool_words=display.convert_pool_words(pool, shift),
+        pool_size=len(pool),
+        pool_words=display.convert_pool_words(pool[: display.HINT_CANDIDATES_SHOWN], shift),
         pool_letters=display.convert_pool_letters(pool_letters, shift),
         pool_letters_dupes=display.convert_pool_letters_dupes(pool_letters_dupes, shift),
         elimination_suggestions=display.convert_elimination_suggestions(suggestions, shift),
+        elimination_counts=display.count_elimination_suggestions(suggestions),
         best_guess=display.convert_best_guess(ranking[0] if ranking else None, shift),
         information=information,
     )
