@@ -114,3 +114,24 @@ def test_sweep_does_not_remove_keys_still_within_their_window(monotonic: FakeClo
     _ = limiter.allow(CLIENT_B)
 
     assert _tracked_keys(limiter) == {CLIENT_A, CLIENT_B}
+
+
+#: Keys a capped limiter tracks in the cap tests.
+SMALL_KEY_CAP = 1
+
+
+def test_a_full_limiter_refuses_new_callers_until_the_sweep_frees_idle_ones(
+    monotonic: FakeClock,
+) -> None:
+    """Past `max_keys` callers, a new one is refused (memory stays bounded) until a sweep."""
+    limiter = rate_limiter.RateLimiter(
+        limit=ROOMY_LIMIT, window_seconds=WINDOW_SECONDS, max_keys=SMALL_KEY_CAP
+    )
+    assert limiter.allow(CLIENT_A)
+
+    refused = limiter.allow(CLIENT_B)
+    known_caller = limiter.allow(CLIENT_A)
+    monotonic.advance(PAST_WINDOW)  # CLIENT_A idle for a whole window: swept on the next call
+
+    assert (refused, known_caller, limiter.allow(CLIENT_B)) == (False, True, True)
+    assert _tracked_keys(limiter) == {CLIENT_B}

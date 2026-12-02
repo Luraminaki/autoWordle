@@ -13,6 +13,7 @@ left to the application's single top-level exception handler (see `main`).
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import ipaddress
 import logging
 from typing import TYPE_CHECKING, Annotated
 
@@ -35,19 +36,40 @@ def _client_key(request: Request, client_ip_header: str | None) -> str:
     """Identify the caller for rate limiting.
 
     Reads the proxy-set header named by `client_ip_header` when configured and
-    present (see `schemas.AppConfig`), never a client-controlled
-    `X-Forwarded-For` entry; falls back to the TCP peer address.
+    holding an IP address (see `schemas.AppConfig`), never a client-controlled
+    `X-Forwarded-For` entry; falls back to the TCP peer address. Only a parsed
+    address is used as a key: anything else in the header would let one client
+    pick unlimited keys of any size.
 
     Args:
         request (Request): The incoming request.
         client_ip_header (str | None): The configured proxy header, if any.
 
     Returns:
-        str: The client's address, or `"unknown"` if there is none.
+        str: The client's address (normalized when it came from the header), or
+        `"unknown"` if there is none.
     """
-    if client_ip_header and (client_ip := request.headers.get(client_ip_header)):
-        return client_ip
+    if client_ip_header and (header_value := request.headers.get(client_ip_header)):
+        if (client_ip := _parse_ip(header_value)) is not None:
+            return client_ip
+        logger.warning("Ignored a %s header that is not an IP address", client_ip_header)
     return request.client.host if request.client else "unknown"
+
+
+def _parse_ip(value: str) -> str | None:
+    """Normalize `value` if it is an IP address.
+
+    Args:
+        value (str): A header value, from outside.
+
+    Returns:
+        str | None: The address in its canonical form, or `None` if `value` isn't one.
+    """
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    # The value comes from outside: parsing it is the only check there is.
+    except ValueError:
+        return None
 
 
 def _rate_limit(

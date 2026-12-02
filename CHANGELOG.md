@@ -41,6 +41,8 @@
       session instead of refusing new ones.
     - On Render every visitor shared one rate-limit budget (Render's proxy
       address); limits are now per visitor (see `client_ip_header` below).
+      Only a header holding an IP address is used, and the limiter tracks at
+      most 10,000 visitors at once, so forged headers can't exhaust memory.
       Rate-limit windows no longer jump with the system clock.
     - Huge word lengths are refused (a length of 21 exhausted the server's
       memory): see `min_word_length`/`max_word_length` below.

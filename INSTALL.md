@@ -198,7 +198,7 @@ error instead of being silently ignored. The version number is deliberately
 | `min_word_length` | integer | Optional (default `4`) | Shortest word length the API accepts (sessions, `/precompute`, `/precompute_progress`); anything outside the range gets `WORD_LENGTH_OUT_OF_RANGE`. |
 | `max_word_length` | integer (at most `19`) | Optional (default `8`) | Longest word length the API accepts. Must not be lower than `min_word_length`. The solver's cost grows fast with the length. |
 | `use_compendium` | boolean | Optional (default `false`) | `false`: the solver computes patterns and entropy on the fly with numpy, and "Build solver data" only writes `<list>_<N>_info.csv`. `true`: the previous design (`autoWordle/legacy/`) - a per-list `<list>_<N>_compendium.sqlite` pattern cache is built alongside it (about 100 MB to over 1 GB, minutes for the large dictionaries) and candidates are looked up there. |
-| `client_ip_header` | string or `null` | Optional (default `"CF-Connecting-IP"`) | Request header holding the real client address, for rate limiting. Only safe behind a proxy that sets it itself (Cloudflare, so Render); must be `null` anywhere else, or clients choose their own rate-limit key. `null` (or a request without the header) uses the TCP peer address. |
+| `client_ip_header` | string or `null` | Optional (default `"CF-Connecting-IP"`) | Request header holding the real client address, for rate limiting. Only safe behind a proxy that sets it itself (Cloudflare, so Render); must be `null` anywhere else, or clients choose their own rate-limit key. `null` (or a request without the header, or whose header isn't an IP address) uses the TCP peer address. |
 
 The shipped `config.json` sets every key explicitly, with the defaults above.
 

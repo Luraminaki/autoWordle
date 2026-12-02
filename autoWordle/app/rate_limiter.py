@@ -13,15 +13,22 @@ guarantee - fine for this project's scale.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import logging
 import time
-from collections import defaultdict, deque
+from collections import deque
 from threading import Lock
+
+logger = logging.getLogger(__name__)
+
+#: Most callers tracked at once: past it, a new caller is refused until some go idle.
+#: Bounds the memory a flood of distinct addresses can take (a few MB at this size).
+MAX_TRACKED_KEYS = 10_000
 
 
 class RateLimiter:
     """A per-key sliding-window request rate limiter."""
 
-    def __init__(self, limit: int, window_seconds: float) -> None:
+    def __init__(self, limit: int, window_seconds: float, max_keys: int = MAX_TRACKED_KEYS) -> None:
         """Configure the limiter.
 
         Args:
@@ -29,12 +36,16 @@ class RateLimiter:
             window_seconds (float): Sliding window size, in seconds. Measured on
                 the monotonic clock, so a wall-clock step (NTP, manual change) can neither
                 lock a client out nor reset its budget.
+            max_keys (int): Most keys tracked at once (see `MAX_TRACKED_KEYS`).
         """
         self.limit: int = limit
         self.window_seconds: float = window_seconds
+        self.max_keys: int = max_keys
         self.lock: Lock = Lock()
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = {}
         self._last_sweep: float = time.monotonic()
+        # Whether "full" was logged since the last sweep: once per window, not per request.
+        self._full_logged: bool = False
 
     def allow(self, key: str) -> bool:
         """Record a hit for `key` and report whether it's within the limit.
@@ -44,15 +55,24 @@ class RateLimiter:
 
         Returns:
             bool: `True` if this hit is allowed (and is now recorded),
-            `False` if `key` is already at its limit within the window (the
-            hit is not recorded).
+            `False` if `key` is already at its limit within the window, or is
+            new while `max_keys` callers are tracked (the hit is not recorded).
         """
         now = time.monotonic()
 
         with self.lock:
             self._sweep_if_due(now)
 
-            hits = self._hits[key]
+            # Until the next sweep frees the idle keys: O(1) per request, even under a flood.
+            if key not in self._hits and len(self._hits) >= self.max_keys:
+                if not self._full_logged:
+                    logger.warning(
+                        "Rate limiter full (%d callers): refusing new ones", self.max_keys
+                    )
+                    self._full_logged = True
+                return False
+
+            hits = self._hits.setdefault(key, deque())
             while hits and (now - hits[0]) > self.window_seconds:
                 _ = hits.popleft()
 
@@ -89,3 +109,4 @@ class RateLimiter:
             del self._hits[key]
 
         self._last_sweep = now
+        self._full_logged = False

@@ -44,6 +44,8 @@ CLIENT_A = "203.0.113.1"
 CLIENT_B = "203.0.113.2"
 #: Name of the proxy-set client address header (the config default).
 CLIENT_IP_HEADER = "CF-Connecting-IP"
+#: A proxy header value that isn't an IP address (a client sending its own header).
+NOT_AN_ADDRESS = "x" * 64
 #: An origin other than the app's own, as a cross-site page would send.
 FOREIGN_ORIGIN = "https://evil.example"
 #: A budget of one request: the second one in a window is refused.
@@ -265,6 +267,18 @@ def test_rate_limit_keys_on_the_proxy_client_header(
     )
 
     assert [first.status_code, other_client.status_code, spoofed.status_code] == [200, 200, 429]
+
+
+def test_rate_limit_ignores_a_proxy_header_that_is_not_an_address(
+    client: TestClient, state: app_state.AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Values that aren't IP addresses can't each open a budget: they share the peer's."""
+    _limit_to_one_request(state, monkeypatch)
+
+    first = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: NOT_AN_ADDRESS})
+    second = client.get(VERSION_URL, headers={CLIENT_IP_HEADER: NOT_AN_ADDRESS * 2})
+
+    assert [first.status_code, second.status_code] == [200, 429]
 
 
 def test_rate_limit_falls_back_to_the_peer_without_the_header(

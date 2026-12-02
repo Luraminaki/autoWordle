@@ -71,8 +71,10 @@ loads nothing.
   `PRECOMPUTE_RATE_LIMIT_PER_MINUTE` (default `5`) for `POST /precompute`.
   The client is identified by the `client_ip_header` request header
   (default `CF-Connecting-IP`, set by Cloudflare in front of Render), or by
-  the TCP peer address when that's `null` or the header is missing - see
-  [config.json reference](INSTALL.md#configjson-reference).
+  the TCP peer address when that's `null` or the header is missing or not
+  an IP address - see [config.json reference](INSTALL.md#configjson-reference).
+  At most 10,000 clients are tracked at once: past that, new ones are
+  refused (429) until idle ones leave the window.
 
 ```
 autoWordle/                  # the installable package
