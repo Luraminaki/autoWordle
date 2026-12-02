@@ -10,12 +10,14 @@ database, and a test can build an app on a throwaway root of its own.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import asyncio
 import dataclasses
+import logging
 from typing import TYPE_CHECKING
 
 from fastapi import Request
 
-from autoWordle.app import precompute_store, rate_limiter, session_store, sources
+from autoWordle.app import precompute_jobs, precompute_store, rate_limiter, session_store, sources
 
 if TYPE_CHECKING:
     import pathlib
@@ -23,6 +25,8 @@ if TYPE_CHECKING:
     from starlette.applications import Starlette
 
     from autoWordle.app import schemas
+
+logger = logging.getLogger(__name__)
 
 #: Session database, in the configured data folder.
 SESSIONS_DB_FILE = "sessions.sqlite"
@@ -41,6 +45,44 @@ class AppState:
     jobs: precompute_store.PrecomputeJobStore
     default_rate_limiter: rate_limiter.RateLimiter
     precompute_rate_limiter: rate_limiter.RateLimiter
+    #: Builds `start_build` runs on the event loop's executor, until each one ends.
+    builds: "set[asyncio.Future[None]]" = dataclasses.field(default_factory=set)
+
+    def start_build(self, lang: str, word_length: int) -> None:
+        """Run a precompute job (and the queue behind it) on the event loop's executor.
+
+        For callers with no request to hang a background task on (the SSE
+        stream). The build is tracked until it ends, so shutdown can wait for
+        it (see `wait_for_builds`) instead of closing the stores under it.
+        Must be called from the event loop's thread.
+
+        Args:
+            lang (str): Language stem.
+            word_length (int): Word length.
+        """
+        build = asyncio.get_running_loop().run_in_executor(
+            None,
+            precompute_jobs.run_precompute_job,
+            self.app_sources,
+            self.jobs,
+            lang,
+            word_length,
+        )
+        self.builds.add(build)
+        build.add_done_callback(self.builds.discard)
+
+    async def wait_for_builds(self) -> None:
+        """Wait until every build `start_build` started has ended.
+
+        A thread can't be cancelled, and a build stopped midway would leave its
+        job `running` until another worker reclaims it as stale: shutdown waits,
+        as uvicorn already does for the builds `/precompute` schedules as
+        background tasks (seconds, minutes with `use_compendium`).
+        """
+        if not self.builds:
+            return
+        logger.info("Waiting for %d solver data build(s) to end...", len(self.builds))
+        _ = await asyncio.wait(self.builds)
 
     def close(self) -> None:
         """Close both stores' and the language launchers' database connections."""

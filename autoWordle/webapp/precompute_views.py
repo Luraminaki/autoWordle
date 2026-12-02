@@ -180,13 +180,7 @@ async def _progress_events(
         # itself, so any open SSE connection is what restarts a stuck queue.
         promoted = state.jobs.reclaim_stale_running()
         if promoted is not None:
-            _ = asyncio.get_running_loop().run_in_executor(
-                None,
-                precompute_jobs.run_precompute_job,
-                state.app_sources,
-                state.jobs,
-                *promoted,
-            )
+            state.start_build(*promoted)
 
         job = state.jobs.get_status(lang, word_length)
         if job is None:

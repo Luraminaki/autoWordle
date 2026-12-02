@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Tests for `autoWordle.main.create_app`: startup, logging, the frontend mount, shutdown."""
 
+import asyncio
+import collections.abc
+import contextlib
 import logging
 import sqlite3
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
 from fastapi.testclient import TestClient
 
 from autoWordle import main
-from autoWordle.app import paths
+from autoWordle.app import paths, precompute_jobs
 from autoWordle.modules import helpers
-from autoWordle.webapp import app_state
+from autoWordle.webapp import app_state, precompute_views
 from tests.api_support import APP_SOURCES_URL, VERSION_URL
 from tests.support import (
     DATA_FOLDER,
@@ -20,11 +24,17 @@ from tests.support import (
     OTHER_WORD_LENGTH,
     WORD_LENGTH,
     mini_launcher,
+    stall_behind_a_dead_worker,
     write_app_root,
 )
 
 if TYPE_CHECKING:
     import pathlib
+
+    from fastapi import FastAPI
+
+    from autoWordle.app import precompute_store, schemas
+    from tests.support import FakeClock
 
 #: The frontend's entry page.
 INDEX_HTML = "<!doctype html><title>autoWordle</title>"
@@ -120,3 +130,62 @@ def test_shutdown_closes_the_legacy_compendium(tmp_path: "pathlib.Path") -> None
 
     with pytest.raises(sqlite3.ProgrammingError):
         _ = cache.db.execute("SELECT 1")
+
+
+async def _stop_mid_build(app: "FastAPI", clock: "FakeClock", release: threading.Event) -> None:
+    """Start the app, let a progress stream start a build, then stop the app before it ends.
+
+    Args:
+        app (FastAPI): The application.
+        clock (FakeClock): The fake clock, moved past the stale timeout.
+        release (threading.Event): Lets the build end, set once the shutdown started.
+    """
+    lifespan = contextlib.AsyncExitStack()
+    _ = await lifespan.enter_async_context(app.router.lifespan_context(app))
+    state = app_state.state_of(app)
+    # The stream's first poll fails the stale job and starts the one queued behind it.
+    stall_behind_a_dead_worker(state, clock, running=OTHER_WORD_LENGTH, queued=WORD_LENGTH)
+    response = await precompute_views.precompute_progress(LANG, WORD_LENGTH, state)
+    events = aiter(response.body_iterator)
+    _ = await anext(events)
+    assert isinstance(events, collections.abc.AsyncGenerator)
+    await events.aclose()
+
+    stopping = asyncio.create_task(lifespan.aclose())
+    # One scheduler step, not a delay: the shutdown runs until it has to wait for something.
+    await asyncio.sleep(0)
+    release.set()
+    _ = await stopping
+
+
+def test_shutdown_waits_for_a_build_the_progress_stream_started(
+    test_app_root: "pathlib.Path", clock: "FakeClock", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build still running when the server stops ends before the job store closes."""
+    release = threading.Event()
+    next_jobs: list[tuple[str, int] | None] = []
+
+    def blocked_build(
+        _app_sources: "schemas.AppSources",
+        job_store: "precompute_store.PrecomputeJobStore",
+        lang: str,
+        word_length: int,
+    ) -> None:
+        """Stand in for the build: wait for the shutdown, then record the job's end.
+
+        Args:
+            _app_sources (schemas.AppSources): Ignored.
+            job_store (precompute_store.PrecomputeJobStore): Store the job ends in.
+            lang (str): Language built.
+            word_length (int): Word length built.
+        """
+        _ = release.wait()
+        next_jobs.append(job_store.mark_done(lang, word_length))
+
+    monkeypatch.setattr(precompute_jobs, "run_precompute_job", blocked_build)
+
+    asyncio.run(
+        _stop_mid_build(main.create_app(test_app_root, setup_logging=False), clock, release)
+    )
+
+    assert next_jobs == [None]

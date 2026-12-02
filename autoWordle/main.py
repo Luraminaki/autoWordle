@@ -77,7 +77,7 @@ def _lifespan(
 
     @contextlib.asynccontextmanager
     async def lifespan(fastapi_app: FastAPI) -> "AsyncGenerator[None]":
-        """Load the state, serve, then close the stores.
+        """Load the state, serve, then close the stores once the running builds ended.
 
         Args:
             fastapi_app (FastAPI): The application starting up.
@@ -92,6 +92,7 @@ def _lifespan(
         try:
             yield
         finally:
+            await state.wait_for_builds()
             state.close()
 
     return lifespan

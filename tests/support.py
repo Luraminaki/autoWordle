@@ -201,3 +201,19 @@ class FakeClock:
             seconds (float): How far.
         """
         self.now += seconds
+
+
+def stall_behind_a_dead_worker(
+    state: "app_state.AppState", clock: FakeClock, running: int, queued: int
+) -> None:
+    """Queue one mini-list job behind another, then let the running one go stale.
+
+    Args:
+        state (app_state.AppState): The started app's state.
+        clock (FakeClock): The fake clock, moved past the stale timeout.
+        running (int): Word length of the job whose worker died.
+        queued (int): Word length of the job waiting behind it.
+    """
+    _ = state.jobs.request(LANG, running)
+    _ = state.jobs.request(LANG, queued)
+    clock.advance(precompute_store.STALE_TIMEOUT_SECONDS + 1)

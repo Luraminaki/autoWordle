@@ -63,6 +63,9 @@
     - With `use_compendium`, the compendium's database connections were
       never closed (the test suite failed with `ResourceWarning` on Python
       3.13 and 3.14): they're now closed at shutdown.
+    - Stopping the server while a build restarted by a progress stream was
+      running could close the build queue's database under it: shutdown now
+      waits for the build.
   - **API**: CORS removed (the frontend is same-origin). New error codes
     `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
     session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Unexpected
