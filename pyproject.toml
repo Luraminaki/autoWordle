@@ -98,9 +98,6 @@ convention = "google"
 [tool.ruff.lint.isort]
 known-first-party = ["autoWordle"]
 
-[tool.pylint.format]
-max-line-length = 100
-
 [tool.pylint.basic]
 # pylint's defaults, plus the package itself: `autoWordle` is a deliberate mixed-case name
 # (see ruff's N999 ignore above).
@@ -115,4 +112,7 @@ disable = [
     "too-few-public-methods",
     # `assert x == []` makes pytest print the unexpected items; `assert not x` doesn't.
     "use-implicit-booleaness-not-comparison",
+    # Ruff owns line length (formatter + E501, which spares a line's trailing pragma comment);
+    # pylint would double-report, and flag those pragma lines ruff accepts.
+    "line-too-long",
 ]
