@@ -102,6 +102,16 @@ class LangLauncher:
         """
         return self.__class__.__name__
 
+    def close(self) -> None:
+        """Close the pattern compendium's connection, if `use_compendium` opened one.
+
+        The launcher keeps working afterwards, narrowing on the fly. Safe to call twice.
+        """
+        if self.cache is None:
+            return
+        self.cache.close()
+        self.cache = None
+
     def narrow_candidates(
         self, pool: set["computing.Tord"], guess: "computing.Tord", pattern: "computing.Tord"
     ) -> set["computing.Tord"]:

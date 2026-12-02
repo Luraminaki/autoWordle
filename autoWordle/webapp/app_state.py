@@ -43,9 +43,10 @@ class AppState:
     precompute_rate_limiter: rate_limiter.RateLimiter
 
     def close(self) -> None:
-        """Close both stores' database connections."""
+        """Close both stores' and the language launchers' database connections."""
         self.sessions.close()
         self.jobs.close()
+        sources.close_lang_launchers(self.app_sources)
 
 
 def build_state(app_root: "pathlib.Path") -> AppState:

@@ -60,6 +60,9 @@
     - A `default_word_lengths` length a word list has no word of (`6` with
       `wordle.txt`) stopped startup: that list now just doesn't offer it
       (logged), and the setup screen only offers each language's own lengths.
+    - With `use_compendium`, the compendium's database connections were
+      never closed (the test suite failed with `ResourceWarning` on Python
+      3.13 and 3.14): they're now closed at shutdown.
   - **API**: CORS removed (the frontend is same-origin). New error codes
     `SESSION_NOT_FOUND`, `SESSION_CONFLICT` (two overlapping requests on one
     session), `WORD_LENGTH_OUT_OF_RANGE` and `INVALID_LENGTH`. Unexpected

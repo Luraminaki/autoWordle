@@ -10,9 +10,18 @@ from fastapi.testclient import TestClient
 
 from autoWordle import main
 from autoWordle.app import paths
+from autoWordle.modules import helpers
 from autoWordle.webapp import app_state
 from tests.api_support import APP_SOURCES_URL, VERSION_URL
-from tests.support import DATA_FOLDER, LANG, OTHER_WORD_LENGTH, WORD_LENGTH, write_app_root
+from tests.support import (
+    DATA_FOLDER,
+    LANG,
+    MINI_WORDS_FILE,
+    OTHER_WORD_LENGTH,
+    WORD_LENGTH,
+    mini_launcher,
+    write_app_root,
+)
 
 if TYPE_CHECKING:
     import pathlib
@@ -93,3 +102,21 @@ def test_startup_skips_a_default_length_the_word_list_has_no_word_of(
         langs = client.get(APP_SOURCES_URL).json()["app_sources"]["langs"]
 
     assert list(langs[LANG]["pre_computed"]) == ["5"]
+
+
+def test_shutdown_closes_the_legacy_compendium(tmp_path: "pathlib.Path") -> None:
+    """With `use_compendium`, the pattern compendium's connection is closed with the stores."""
+    root = write_app_root(tmp_path, use_compendium=True)
+    helpers.LangLauncher(
+        root / DATA_FOLDER / MINI_WORDS_FILE.name,
+        compute_best_opening=True,
+        word_length=WORD_LENGTH,
+        use_compendium=True,
+    ).close()
+    app = main.create_app(root, setup_logging=False)
+    with TestClient(app):
+        cache = mini_launcher(app_state.state_of(app).app_sources).cache
+        assert cache is not None
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        _ = cache.db.execute("SELECT 1")

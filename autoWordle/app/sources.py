@@ -158,6 +158,18 @@ def refresh_lang_launcher_if_stale(
     return fresh_launcher
 
 
+def close_lang_launchers(app_sources: schemas.AppSources) -> None:
+    """Close every loaded `LangLauncher` (the legacy compendium's SQLite connections).
+
+    Args:
+        app_sources (schemas.AppSources): Application sources, no longer in use.
+    """
+    for lang_source in app_sources.langs.values():
+        for entry in lang_source.pre_computed.values():
+            if entry.lang_launcher is not None:
+                entry.lang_launcher.close()
+
+
 def _ranked_launcher(entry: schemas.PrecomputedEntry | None) -> helpers.LangLauncher | None:
     """Return `entry`'s launcher if it holds the exhaustive ranking (SOLVE/ASSISTED data).
 
