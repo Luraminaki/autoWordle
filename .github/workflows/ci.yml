@@ -27,8 +27,13 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Install the project with its dev tools
-        run: pip install ".[dev]"
+      # In .venv because pyproject.toml points basedpyright there: without it, basedpyright
+      # stops on a config error (exit 3) even when told which Python to use.
+      - name: Install the project with its dev tools in .venv
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Ruff lint
         run: ruff check .
@@ -36,9 +41,8 @@ jobs:
       - name: Ruff format
         run: ruff format --check .
 
-      # pyproject.toml points basedpyright at a local .venv; CI has the runner's Python instead.
       - name: basedpyright
-        run: basedpyright --pythonpath "$(command -v python)"
+        run: basedpyright
 
       - name: pylint
         run: pylint autoWordle tests scripts
