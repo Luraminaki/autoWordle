@@ -33,17 +33,17 @@ def test_get_words_list_missing_file_returns_empty(tmp_path: "pathlib.Path") -> 
     assert word_codec.get_words_list(tmp_path / "missing.txt", 5, word_codec.LETTER_SHIFT) == set()
 
 
-def test_get_word_lengths_counts_normalized_words_only(tmp_path: "pathlib.Path") -> None:
-    """Lengths come from the same normalized words `get_words_list` keeps."""
+def test_count_words_by_length_counts_normalized_words_only(tmp_path: "pathlib.Path") -> None:
+    """Counts come from the same normalized words `get_words_list` keeps."""
     words_file = tmp_path / "words.txt"
     _ = words_file.write_text("crane\nÉtude\nabc\ntoolong\nnot-a-word\n\n", encoding="utf-8")
 
-    assert word_codec.get_word_lengths(words_file) == {3, 5, 7}
+    assert word_codec.count_words_by_length(words_file) == {3: 1, 5: 2, 7: 1}
 
 
-def test_get_word_lengths_missing_file_returns_empty(tmp_path: "pathlib.Path") -> None:
-    """A missing list has no length instead of raising."""
-    assert word_codec.get_word_lengths(tmp_path / "missing.txt") == set()
+def test_count_words_by_length_missing_file_returns_empty(tmp_path: "pathlib.Path") -> None:
+    """A missing list has no word instead of raising."""
+    assert word_codec.count_words_by_length(tmp_path / "missing.txt") == {}
 
 
 def test_tord_int_round_trip() -> None:

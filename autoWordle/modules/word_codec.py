@@ -9,6 +9,7 @@ mechanics stay separate from the higher-level per-language orchestration.
 @rules: https://en.wikipedia.org/wiki/Wordle
 """
 
+import collections
 import csv
 import logging
 import os
@@ -72,7 +73,7 @@ def _normalized_words(path: "pathlib.Path") -> "Iterator[str]":
     """Yield every entry of a word list file, normalized, that is made of letters only.
 
     Accents are stripped and case folded, so `get_words_list` and
-    `get_word_lengths` agree on what counts as a word.
+    `count_words_by_length` agree on what counts as a word.
 
     Args:
         path (pathlib.Path): Newline-delimited word list file.
@@ -110,16 +111,20 @@ def get_words_list(path: "pathlib.Path", word_length: int, shift: int) -> set["T
     }
 
 
-def get_word_lengths(path: "pathlib.Path") -> set[int]:
-    """List the word lengths a word list file has at least one word of.
+def count_words_by_length(path: "pathlib.Path") -> dict[int, int]:
+    """Count a word list file's words of each length.
+
+    Counts entries, not distinct words: a set of every word would cost about
+    10 MB at startup for the 90k-word `fr.txt`, against nothing for this count,
+    and the bundled lists have no duplicate (`get_words_list` dedups anyway).
 
     Args:
         path (pathlib.Path): Newline-delimited word list file.
 
     Returns:
-        set[int]: The lengths found (empty if the file is missing).
+        dict[int, int]: How many words of each length (empty if the file is missing).
     """
-    return {len(word) for word in _normalized_words(path)}
+    return dict(collections.Counter(len(word) for word in _normalized_words(path)))
 
 
 def get_data_paths(

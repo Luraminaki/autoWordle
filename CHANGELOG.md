@@ -1,5 +1,15 @@
 # CHANGELOG
 
+- 0.4.1: Clearer startup logs, CI fix.
+  - **Logs**: startup now logs each word list's total (`Found language
+    <fr>: 90618 words in fr.txt`), then the words loaded for each length
+    (`Loaded 3456 5-letter words from fr.txt`) instead of an unlabelled
+    `Found 3456 words...`. A length without solver data on disk logs that
+    Solve and Assisted need a build ("Build solver data"), instead of
+    "solver is thus unavailable".
+  - **CI**: the lint job installs into `.venv`, where `pyproject.toml`
+    points basedpyright (it stopped on a config error without it).
+
 - 0.4.0: On-the-fly solver, bug fixes, faster frontend, and an API/config clean-up.
   - **Solver**: a new numpy solver (`modules/solver.py`) computes patterns
     and rankings on the fly, so "Build solver data" now takes seconds and

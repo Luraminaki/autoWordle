@@ -83,22 +83,22 @@ def test_init_lang_app_data_scans_each_word_list_once(
     """One scan gives both the lengths offered and the default lengths to load."""
     lang_launcher = build_mini_launcher(tmp_path)
     _, marker = word_codec.get_data_paths(lang_launcher.words_file, WORD_LENGTH)
-    scan = word_codec.get_word_lengths
+    scan = word_codec.count_words_by_length
     scanned: list[pathlib.Path] = []
 
-    def recording_scan(path: "pathlib.Path") -> set[int]:
+    def recording_scan(path: "pathlib.Path") -> dict[int, int]:
         """Record the scanned file, then scan it.
 
         Args:
             path (pathlib.Path): Word list file.
 
         Returns:
-            set[int]: Its word lengths.
+            dict[int, int]: Its word counts by length.
         """
         scanned.append(path)
         return scan(path)
 
-    monkeypatch.setattr(word_codec, "get_word_lengths", recording_scan)
+    monkeypatch.setattr(word_codec, "count_words_by_length", recording_scan)
 
     app_sources = helpers.init_lang_app_data(
         [lang_launcher.words_file], [marker], default_word_lengths=[WORD_LENGTH], client=True
@@ -107,6 +107,30 @@ def test_init_lang_app_data_scans_each_word_list_once(
     assert app_sources[LANG]["pre_computed"]["5"]["has_exhaustive_data"] is True
     assert app_sources[LANG]["word_lengths"] == [5]
     assert scanned == [lang_launcher.words_file]
+
+
+#: A word list with words of two lengths: the total must count both, the load only its length.
+TWO_LENGTHS_WORDS = "crane\nslate\nadieu\nhouse\nmouse\nplanet\n"
+
+
+def test_init_lang_app_data_logs_the_file_total_and_the_loaded_length(
+    tmp_path: "pathlib.Path", caplog: pytest.LogCaptureFixture
+) -> None:
+    """Startup logs the word list's total, then how many words of which length it loaded."""
+    lang_file = tmp_path / f"{LANG}.txt"
+    _ = lang_file.write_text(TWO_LENGTHS_WORDS, encoding="utf-8")
+
+    with caplog.at_level(logging.INFO, logger=helpers.logger.name):
+        _ = helpers.init_lang_app_data([lang_file], [], default_word_lengths=[WORD_LENGTH])
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert f"Found language <{LANG}>: 6 words in {LANG}.txt" in messages
+    assert f"Loaded 5 5-letter words from {LANG}.txt" in messages
+    # No `*_info.csv` marker here: the launcher says Solve and Assisted need a build.
+    assert (
+        f"No solver data yet for 5-letter words of {LANG}.txt: Solve and Assisted need a build"
+        in messages
+    )
 
 
 #: The mini list's exhaustive ranking as the compendium pipeline wrote it before the on-the-fly

@@ -71,7 +71,9 @@ class LangLauncher:
         )
         if not self.words:
             raise ValueError(f"No {self.word_length}-letter word found in {self.words_file}")
-        logger.info("Found %d words...", len(self.words))
+        logger.info(
+            "Loaded %d %d-letter words from %s", len(self.words), word_length, self.words_file.name
+        )
 
         self.cache: compendium_cache.CacheDB | None = None
         self.words_information: computing.WordsInformation = self.compute_words_information(
@@ -161,7 +163,11 @@ class LangLauncher:
         )
 
         if words_information_file.exists():
-            logger.info("Loading exhaustive information for best opening...")
+            logger.info(
+                "Loading solver data for %d-letter words of %s",
+                self.word_length,
+                self.words_file.name,
+            )
             words_information = solver.sort_by_entropy(
                 word_codec.load_words_information(words_information_file, self.shift), self.words
             )
@@ -170,7 +176,11 @@ class LangLauncher:
             return words_information
 
         if not compute_best_opening:
-            logger.info("No exhaustive information on disk, solver is thus unavailable...")
+            logger.info(
+                "No solver data yet for %d-letter words of %s: Solve and Assisted need a build",
+                self.word_length,
+                self.words_file.name,
+            )
             return []
 
         logger.info("Computing and saving exhaustive information for best opening...")
@@ -310,11 +320,17 @@ def init_lang_app_data(
     app_sources: dict[str, dict] = {}
 
     for lang_file in lang_files:
-        logger.info("Found language <%s>...", lang_file.stem)
         discovered_lengths = _discovered_lengths(lang_file.stem, exhaustive_files)
-        # One scan of the list (about 20 ms for the 90k-word fr.txt): the setup screen
+        # One scan of the list (about 15 ms for the 90k-word fr.txt): the setup screen
         # offers every length it has words of, even those not loaded yet.
-        word_lengths = word_codec.get_word_lengths(lang_file)
+        word_counts = word_codec.count_words_by_length(lang_file)
+        word_lengths = set(word_counts)
+        logger.info(
+            "Found language <%s>: %d words in %s",
+            lang_file.stem,
+            sum(word_counts.values()),
+            lang_file.name,
+        )
         lengths = _lengths_to_load(
             lang_file, discovered_lengths, default_word_lengths, word_lengths
         )
