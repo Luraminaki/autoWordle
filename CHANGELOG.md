@@ -1,5 +1,10 @@
 # CHANGELOG
 
+- 0.4.2: Link previews.
+  - **Frontend**: the page carries a description, its author and Open Graph
+    tags (`og:title`, `og:type`, `og:description`), so a shared link shows a
+    preview on Discord and the like, as pySET and goSwitch do.
+
 - 0.4.1: Clearer startup logs, CI fix.
   - **Logs**: startup now logs each word list's total (`Found language
     <fr>: 90618 words in fr.txt`), then the words loaded for each length
